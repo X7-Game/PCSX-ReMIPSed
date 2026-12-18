@@ -279,6 +279,29 @@ static inline s64 mac123sub_s12(u32 id, u32 *flags, s32 in12, s32 subtrahend, in
 
 #endif // !FLAGLESS for mac 123
 
+/* cv*4096 + m0*v0 + m1*v1 + m2*v2 for MAC1..3, where m and v are 16-bit
+ *  values (every caller's are: matrix entries times vertex or IR values).
+ * Each product is then at most 2^30 in size, so while |cv| < 2^31 - 3*2^18
+ *  no partial sum can leave the 44-bit range: there is no flag to set and
+ *  the plain 64-bit sum is mac123add4()'s result. On a 32-bit host that
+ *  sum takes a few multiply-accumulates, where mac123add4() checks each
+ *  addition for overflow. */
+#if !GTE_MAC123_FLAGLESS && defined(__mips__) && !defined(GTE_NO_DOT3_FASTPATH)
+#define GTE_DOT3_FASTPATH 1
+#endif
+
+static inline s64 mac123dot3(u32 id, u32 *flags, s32 cv, s32 m0, s32 v0,
+	s32 m1, s32 v1, s32 m2, s32 v2, int shift)
+{
+#if GTE_DOT3_FASTPATH
+	if (likely(cv > -0x7ff40000 && cv < 0x7ff40000)) {
+		s64 a = ((s64)cv << 12) + (s64)m0 * v0 + (s64)m1 * v1 + (s64)m2 * v2;
+		return a >> shift;
+	}
+#endif
+	return mac123add4(id, flags, cv, m0 * v0, m1 * v1, m2 * v2, shift);
+}
+
 #ifndef FLAGLESS
 
 static inline s64 mac0flags(u32 *flags, s64 a) {
@@ -556,9 +579,9 @@ static u32 gteMAC123f(psxCP2Regs *regs, s32 vx, s32 vy, s32 vz,
 {
 	u32 flags = 0;
 
-	gteMAC1 = mac123add4(1, &flags, cv[0], mx[0] * vx, mx[1] * vy, mx[2] * vz, shift);
-	gteMAC2 = mac123add4(2, &flags, cv[1], mx[3] * vx, mx[4] * vy, mx[5] * vz, shift);
-	gteMAC3 = mac123add4(3, &flags, cv[2], mx[6] * vx, mx[7] * vy, mx[8] * vz, shift);
+	gteMAC1 = mac123dot3(1, &flags, cv[0], mx[0], vx, mx[1], vy, mx[2], vz, shift);
+	gteMAC2 = mac123dot3(2, &flags, cv[1], mx[3], vx, mx[4], vy, mx[5], vz, shift);
+	gteMAC3 = mac123dot3(3, &flags, cv[2], mx[6], vx, mx[7], vy, mx[8], vz, shift);
 
 	return flags;
 }
@@ -575,9 +598,9 @@ static inline force_inline void gteRTPS(psxCP2Regs *regs, int shift, int lm)
 
 	GTE_LOG("GTE RTPS\n");
 
-	gteMAC1 = mac1 = mac123add4(1, &flags, gteTRX, gteR11 * vx, gteR12 * vy, gteR13 * vz, shift);
-	gteMAC2 = mac2 = mac123add4(2, &flags, gteTRY, gteR21 * vx, gteR22 * vy, gteR23 * vz, shift);
-	gteMAC3 = mac3 = mac123add4(3, &flags, gteTRZ, gteR31 * vx, gteR32 * vy, gteR33 * vz, shift);
+	gteMAC1 = mac1 = mac123dot3(1, &flags, gteTRX, gteR11, vx, gteR12, vy, gteR13, vz, shift);
+	gteMAC2 = mac2 = mac123dot3(2, &flags, gteTRY, gteR21, vx, gteR22, vy, gteR23, vz, shift);
+	gteMAC3 = mac3 = mac123dot3(3, &flags, gteTRZ, gteR31, vx, gteR32, vy, gteR33, vz, shift);
 	gteIR1 = limB1(&flags, mac1, lm);
 	gteIR2 = limB2(&flags, mac2, lm);
 	gteIR3 = LIM(&flags, mac3, 0x7fff, -0x8000 * !lm, 0);
@@ -618,9 +641,9 @@ static inline force_inline void gteRTPT(psxCP2Regs *regs, int shift, int lm)
 		vx = VX(v);
 		vy = VY(v);
 		vz = VZ(v);
-		mac1 = mac123add4(1, &flags, gteTRX, gteR11 * vx, gteR12 * vy, gteR13 * vz, shift);
-		mac2 = mac123add4(2, &flags, gteTRY, gteR21 * vx, gteR22 * vy, gteR23 * vz, shift);
-		mac3 = mac123add4(3, &flags, gteTRZ, gteR31 * vx, gteR32 * vy, gteR33 * vz, shift);
+		mac1 = mac123dot3(1, &flags, gteTRX, gteR11, vx, gteR12, vy, gteR13, vz, shift);
+		mac2 = mac123dot3(2, &flags, gteTRY, gteR21, vx, gteR22, vy, gteR23, vz, shift);
+		mac3 = mac123dot3(3, &flags, gteTRZ, gteR31, vx, gteR32, vy, gteR33, vz, shift);
 		ir1 = limB1(&flags, mac1, lm);
 		ir2 = limB2(&flags, mac2, lm);
 		sz3 = mac3 >> (12-shift);
