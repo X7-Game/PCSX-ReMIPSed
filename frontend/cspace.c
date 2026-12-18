@@ -129,6 +129,47 @@ void bgr555_to_rgb565(void * __restrict__ dst_, const void * __restrict__ src_,
 		dst[pixels - 1] = bgr555_to_rgb565_pair(src[pixels - 1]);
 }
 
+/*
+ * 512 -> 320 (Hi-Res Downscaling): the generic version's arithmetic is
+ * fine, but it waits on memory. Prefetch the source row ahead, and claim
+ * the destination's whole 32-byte lines as the loop reaches them.
+ */
+#define HAVE_bgr555_to_rgb565_512_to_320
+void bgr555_to_rgb565_512_to_320(void * __restrict__ dst_,
+	const void * __restrict__ src_, int dpixels)
+{
+	const uint16_t * __restrict__ src = src_;
+	uint32_t * __restrict__ dst = dst_;
+#ifdef CSPACE_MIPS_PREPARE_FOR_STORE
+	/* lines starting at pf (the next 32-byte boundary) and ending by
+	 * pf_end are written in full by this call */
+	uintptr_t pf = ((uintptr_t)dst + 31) & ~(uintptr_t)31;
+	const uintptr_t pf_end = ((uintptr_t)dst + (dpixels / 10) * 20) & ~(uintptr_t)31;
+#endif
+
+	__builtin_prefetch(src);
+	__builtin_prefetch(src + 16);
+	__builtin_prefetch(src + 32);
+	__builtin_prefetch(src + 48);
+	// 16 -> 10 to keep dst aligned
+	for (; dpixels >= 10; dpixels -= 10, src += 16, dst += 5) {
+		__builtin_prefetch(src + 64);
+#ifdef CSPACE_MIPS_PREPARE_FOR_STORE
+		/* 20 bytes an iteration: at most one line starts in them */
+		if (pf < pf_end && pf < (uintptr_t)(dst + 5)) {
+			CSPACE_PFS(pf);
+			pf += 32;
+		}
+#endif
+		// picks a src pixel nearest to the center of the dst pixel
+		dst[0] = bgr555_to_rgb565_pair(src[0]  | (src[2] << 16));
+		dst[1] = bgr555_to_rgb565_pair(src[4]  | (src[5] << 16));
+		dst[2] = bgr555_to_rgb565_pair(src[7]  | (src[8] << 16));
+		dst[3] = bgr555_to_rgb565_pair(src[10] | (src[12] << 16));
+		dst[4] = bgr555_to_rgb565_pair(src[13] | (src[15] << 16));
+	}
+}
+
 #elif ((defined(__clang_major__) && __clang_major__ >= 4) \
         || (defined(__GNUC__) && __GNUC__ >= 5)) \
        && __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
@@ -333,6 +374,7 @@ void bgr888_to_xrgb8888_640_to_320(void * __restrict__ dst_,
 		*dst = (src[0] << 16) | (src[1] << 8) | src[2];
 }
 
+#ifndef HAVE_bgr555_to_rgb565_512_to_320
 void bgr555_to_rgb565_512_to_320(void * __restrict__ dst_,
 	const void * __restrict__ src_, int dpixels)
 {
@@ -349,6 +391,7 @@ void bgr555_to_rgb565_512_to_320(void * __restrict__ dst_,
 		dst[4] = bgr555_to_rgb565_pair(LE32TOH(src[13] | (src[15] << 16)));
 	}
 }
+#endif
 
 void bgr888_to_rgb565_512_to_320(void * __restrict__ dst_,
 	const void * __restrict__ src_, int dpixels)
