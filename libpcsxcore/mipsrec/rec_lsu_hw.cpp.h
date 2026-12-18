@@ -488,6 +488,24 @@ static uint8_t emit_const_hw_store(uint32_t addr, uint32_t r2, uint32_t opcode, 
  *  'C_func_called' will be set to 1 if a call to C is made, 0 if not.
  * Returns: 1 if caller should do a direct store to psxH[]
  */
+/* ReARMed: a constant HW register address whose psxHwRead8/16/32() is the
+ *  plain psxHu*() of its default case, for every width: not SIO
+ *  (0x1040-0x105f), the root counters (0x1100-0x112f), CD-ROM, GPU, MDEC
+ *  (0x1800-0x182f) or the SPU (0x1c00-0x1fff). */
+static inline int rec_hw_read_is_plain(uint32_t addr)
+{
+	const uint32_t upper = addr >> 16, ofs = addr & 0xffff;
+
+	if (upper != 0x1f80 && upper != 0x9f80 && upper != 0xbf80)
+		return 0;
+	if (ofs < 0x1000)
+		return 0;
+	if ((ofs >= 0x1040 && ofs < 0x1060) || (ofs >= 0x1100 && ofs < 0x1130) ||
+	    (ofs >= 0x1800 && ofs < 0x1830) || (ofs >= 0x1c00 && ofs < 0x2000))
+		return 0;
+	return 1;
+}
+
 static uint8_t emit_const_hw_load(uint32_t addr, uint32_t r2, uint32_t opcode, uint8_t *C_func_called)
 {
 	uint32_t rt = _fRt_(opcode);
@@ -529,8 +547,12 @@ static uint8_t emit_const_hw_load(uint32_t addr, uint32_t r2, uint32_t opcode, u
 	if (lower < 0x400 && (upper == 0x1f80 || upper == 0x9f80)) {
 		// 1KB scratchpad data cache area is always direct access
 		direct = 1;
+	} else if (width != 0 && rec_hw_read_is_plain(addr)) {
+		// ReARMed: psxHwRead*() would just return the register's psxH[]
+		//  contents, so load them here (IREG/IMASK, DMA registers, ...)
+		direct = 1;
 	} else if (1) {
-		// ReARMed: all HW registers (and KSEG1 0xbf80xxxx) via C
+		// ReARMed: other HW registers (and KSEG1 0xbf80xxxx) via C
 		indirect = 1;
 	} else if (upper == 0x1f80)
 	{
