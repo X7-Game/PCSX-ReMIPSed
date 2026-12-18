@@ -58,6 +58,77 @@ static inline uint32_t bgr888_to_rgb565_pair(const uint8_t * __restrict__ src,
 
 /* have bgr555_to_rgb565 somewhere else */
 
+#elif defined(__mips__) && !defined(__mips_msa) \
+       && __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
+
+/*
+ * MIPS without MSA. GCC lowers the 16-byte vectors of the generic version
+ * below into code for each 16-bit lane, with spills: about 20 instructions
+ * a pixel on a 74K. This converts two pixels per 32-bit word, about 5
+ * instructions a pixel, prefetching the source. With
+ * CSPACE_MIPS_PREPARE_FOR_STORE (cores with 32-byte D-cache lines only) it
+ * also claims each whole 32-byte destination line with PREF 30 rather than
+ * reading it in from memory first.
+ */
+#include <string.h>
+
+#ifndef CSPACE_PFS	/* tests may define it to scribble over the line */
+#define CSPACE_PFS(d_) __asm__ __volatile__ ("pref 30, 0(%0)" :: "r"(d_) : "memory")
+#endif
+
+static inline uint32_t cspace_ld32(const uint16_t *s, int unaligned)
+{
+	uint32_t v;
+	if (!unaligned)
+		return *(const uint32_t *)s;
+	memcpy(&v, s, 4);
+	return v;
+}
+
+static inline void bgr555_to_rgb565_words(uint32_t * __restrict__ d,
+	const uint16_t * __restrict__ s, int n, int unaligned)
+{
+	const uint32_t mr = 0x001f001f, mg = 0x03e003e0, mb = 0x7c007c00;
+#define CSPACE_ONE(i_) { \
+	uint32_t p_ = cspace_ld32(s + 2 * (i_), unaligned); \
+	d[i_] = ((p_ & mr) << 11) | ((p_ & mg) << 1) | ((p_ & mb) >> 10); \
+}
+	/* whole 32-byte destination lines, 16 pixels each */
+	for (; n > 0 && ((uintptr_t)d & 31); n--, s += 2, d++)
+		CSPACE_ONE(0);
+	for (; n >= 8; n -= 8, s += 16, d += 8) {
+		__builtin_prefetch(s + 96);
+#ifdef CSPACE_MIPS_PREPARE_FOR_STORE
+		CSPACE_PFS(d);
+#endif
+		CSPACE_ONE(0); CSPACE_ONE(1); CSPACE_ONE(2); CSPACE_ONE(3);
+		CSPACE_ONE(4); CSPACE_ONE(5); CSPACE_ONE(6); CSPACE_ONE(7);
+	}
+	for (; n > 0; n--, s += 2, d++)
+		CSPACE_ONE(0);
+#undef CSPACE_ONE
+}
+
+void bgr555_to_rgb565(void * __restrict__ dst_, const void * __restrict__ src_,
+	int pixels)
+{
+	const uint16_t * __restrict__ src = src_;
+	uint16_t * __restrict__ dst = dst_;
+
+	if (pixels <= 0)
+		return;
+	if ((uintptr_t)dst & 2) {
+		*dst++ = bgr555_to_rgb565_pair(*src++);
+		pixels--;
+	}
+	if ((uintptr_t)src & 2)
+		bgr555_to_rgb565_words((uint32_t *)dst, src, pixels >> 1, 1);
+	else
+		bgr555_to_rgb565_words((uint32_t *)dst, src, pixels >> 1, 0);
+	if (pixels & 1)
+		dst[pixels - 1] = bgr555_to_rgb565_pair(src[pixels - 1]);
+}
+
 #elif ((defined(__clang_major__) && __clang_major__ >= 4) \
         || (defined(__GNUC__) && __GNUC__ >= 5)) \
        && __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
