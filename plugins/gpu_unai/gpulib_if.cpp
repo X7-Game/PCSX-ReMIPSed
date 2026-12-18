@@ -139,6 +139,24 @@ static void tex4_filled(PtrUnion packet)
   tex4_written(x0, y0, x1 - x0, y1 - y0);
 }
 
+// Hi-res downscaling (gpu.state.downscale_enable, libretro option
+//  pcsx_rearmed_scale_hires): in a 480-line mode the rasterizers skip odd
+//  VRAM lines and the frontend shows only even ones, so a fill that lies
+//  wholly inside the displayed frame only needs its even lines. Fills
+//  anywhere else may be textures and keep every line.
+static bool fill_half_lines(PtrUnion packet)
+{
+  if (!gpu.state.downscale_enable || !(gpu_unai.inn.ilace_mask & 1)
+      || gpu.screen.h <= 256)
+    return false;
+  int x = le16_to_s16(packet.U2[2]) & ~0xF, y = le16_to_s16(packet.U2[3]);
+  int w = ((le16_to_s16(packet.U2[4]) & 0x3ff) + 0xF) & ~0xF;
+  int h = le16_to_s16(packet.U2[5]) & 0x1ff;
+  int sx = gpu.screen.src_x, sy = gpu.screen.src_y;
+  return x >= sx && y >= sy && x + w <= sx + gpu.screen.hres
+      && y + h <= sy + gpu.screen.vres && !(sy & 1);
+}
+
 static void tex4_set_draw_area(void)
 {
   int x0 = gpu_unai.DrawingArea[0], y0 = gpu_unai.DrawingArea[1];
@@ -414,7 +432,7 @@ int renderer_do_cmd_list(u32 *list_, int list_len, uint32_t *ex_regs,
     switch (cmd)
     {
       case 0x02:
-        gpuClearImage(packet);
+        gpuClearImage(packet, fill_half_lines(packet));
         tex4_filled(packet);
         gput_sum(cpu_cycles_sum, cpu_cycles,
            gput_fill(le16_to_s16(packet.U2[4]) & 0x3ff, le16_to_s16(packet.U2[5]) & 0x1ff));

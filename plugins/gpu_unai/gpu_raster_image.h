@@ -154,7 +154,9 @@ void gpuMoveImage(PtrUnion packet)
 	}
 }
 
-void gpuClearImage(PtrUnion packet)
+// half_lines: write only the even lines (hi-res downscaling, where the
+//  rasterizers skip odd lines and the frontend shows only even ones)
+void gpuClearImage(PtrUnion packet, bool half_lines = false)
 {
 	s32   x0, y0, w0, h0;
 	x0 = le16_to_s16(packet.U2[2]);
@@ -175,6 +177,11 @@ void gpuClearImage(PtrUnion packet)
 	if (h0 > FRAME_HEIGHT) h0 = FRAME_HEIGHT;
 	h0 -= y0;
 	if (h0 <= 0) return;
+	if (half_lines) {
+		if (y0 & 1) { y0++; h0--; }
+		h0 = (h0 + 1) >> 1;
+		if (h0 <= 0) return;
+	}
 
 	#ifdef ENABLE_GPU_LOG_SUPPORT
 		fprintf(stdout,"gpuClearImage(x0=%d,y0=%d,w0=%d,h0=%d)\n",x0,y0,w0,h0);
@@ -185,8 +192,10 @@ void gpuClearImage(PtrUnion packet)
 		u32 _rgb = GPU_RGB16(le32_to_u32(packet.U4[0]));
 		le32_t rgb = u32_to_le32(_rgb | (_rgb << 16));
 #ifdef __arm__
-		gpu_fill_asm(pixel, le32_to_u32(rgb), w0, h0);
-		return;
+		if (!half_lines) {
+			gpu_fill_asm(pixel, le32_to_u32(rgb), w0, h0);
+			return;
+		}
 #endif
 #ifdef GPU_UNAI_FILL_PREPARE_FOR_STORE
 		// MIPS with 32-byte cache lines (74K): a store that misses reads
@@ -196,7 +205,7 @@ void gpuClearImage(PtrUnion packet)
 		//  each is allocated with PREF 30 (PrepareForStore, no read) and
 		//  written in full right after.
 		{
-			y0 = (FRAME_WIDTH - w0)>>1;
+			y0 = ((FRAME_WIDTH << half_lines) - w0)>>1;
 			w0>>=4;
 			do {
 				x0=w0;
@@ -217,7 +226,7 @@ void gpuClearImage(PtrUnion packet)
 		}
 #else
 		{
-			y0 = (FRAME_WIDTH - w0)>>1;
+			y0 = ((FRAME_WIDTH << half_lines) - w0)>>1;
 			w0>>=3;
 			do {
 				x0=w0;
