@@ -311,6 +311,8 @@ static uint8_t recMemBase[RECMEM_SIZE] __attribute__((aligned(4096)));
 static uint32_t rec_stat_compiled, rec_stat_interpreted, rec_stat_resets;
 static uint32_t rec_mem_limit = RECMEM_SIZE_MAX;   /* MIPSREC_MEM_LIMIT for tests */
 static uint8_t rec_loop_on = 1;     /* rec_run_loop() between blocks; MIPSREC_LOOP=0: off */
+static uint32_t rec_trace_every;    /* MIPSREC_TRACE=1: state to stderr once a PS1 second */
+static uint32_t rec_trace_next;
 
 
 uint32_t        *recMem;                /* Where does next emitted opcode in block go? */
@@ -690,6 +692,8 @@ static int recInit()
 			rec_mem_limit = (uint32_t)atoi(e) * 1024;
 		e = getenv("MIPSREC_LOOP");
 		rec_loop_on = !(e && e[0] == '0');
+		e = getenv("MIPSREC_TRACE");
+		rec_trace_every = (e && e[0] == '1') ? 33868800 : 0;
 	}
 	memset(veneer_target, 0, sizeof(veneer_target));
 	veneer_count = 0;
@@ -800,10 +804,16 @@ static inline uintptr_t *rec_block_ptr(uint32_t pc)
 
 /* Run whatever is at psxRegs.pc with the interpreter, up to and including
  *  the next branch and its delay slot, then flush its delayed loads so the
- *  recompiler finds all registers settled. */
+ *  recompiler finds all registers settled. AFTER_LOAD first: the interpreter
+ *  keeps its own idea of which coprocessors are usable (setupCop), which
+ *  only its own MTC0 updates; without this, a block with GTE instructions
+ *  interpreted after recompiled code enabled the GTE raises a bogus
+ *  coprocessor-unusable exception (Crash Bandicoot 3 at boot, Tekken 3
+ *  loading a fight). new_dynarec does the same before interpreting. */
 static void rec_interpret_block(psxRegisters *regs)
 {
 	rec_stat_interpreted++;
+	psxInt.Notify(R3000ACPU_NOTIFY_AFTER_LOAD, NULL);
 	psxInt.ExecuteBlock(regs, EXEC_CALLER_OTHER);
 	psxInt.Notify(R3000ACPU_NOTIFY_BEFORE_SAVE, NULL);
 }
@@ -871,6 +881,16 @@ static void recExecute(psxRegisters *regs)
 			gen_interupt(&regs->CP0);
 		if (regs->stop)
 			break;
+		if (unlikely(rec_trace_every) && (int32_t)(regs->cycle - rec_trace_next) >= 0) {
+			rec_trace_next = regs->cycle + rec_trace_every;
+			fprintf(stderr, "[mipsrec] cyc=%u pc=%08x ra=%08x sp=%08x SR=%08x Cause=%08x "
+				"EPC=%08x istat=%04x imask=%04x next=%u comp=%u interp=%u resets=%u\n",
+				regs->cycle, regs->pc, regs->GPR.n.ra, regs->GPR.n.sp,
+				regs->CP0.n.SR, regs->CP0.n.Cause, regs->CP0.n.EPC,
+				psxHu32(0x1070) & 0xffff, psxHu32(0x1074) & 0xffff,
+				regs->next_interupt - regs->cycle, rec_stat_compiled,
+				rec_stat_interpreted, rec_stat_resets);
+		}
 		if (!loop || !rec_run_loop(regs))
 			rec_exec_one(regs);
 		rec_after_block(regs);
