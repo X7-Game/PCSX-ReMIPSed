@@ -309,6 +309,7 @@ static inline uint8_t IsFuzzyScratchpadAddr(const uint32_t reg)  { return iRegs[
 #define RECMEM_SIZE_NESTED  (RECMEM_SIZE - RECMEM_VENEER_BYTES - (128*1024))
 static uint8_t recMemBase[RECMEM_SIZE] __attribute__((aligned(4096)));
 static uint32_t rec_stat_compiled, rec_stat_interpreted, rec_stat_resets;
+static uint32_t rec_stat_jr_ds_fast;
 static uint32_t rec_mem_limit = RECMEM_SIZE_MAX;   /* MIPSREC_MEM_LIMIT for tests */
 static uint8_t rec_loop_on = 1;     /* rec_run_loop() between blocks; MIPSREC_LOOP=0: off */
 static uint32_t rec_trace_every;    /* MIPSREC_TRACE=1: state to stderr once a PS1 second */
@@ -884,12 +885,12 @@ static void recExecute(psxRegisters *regs)
 		if (unlikely(rec_trace_every) && (int32_t)(regs->cycle - rec_trace_next) >= 0) {
 			rec_trace_next = regs->cycle + rec_trace_every;
 			fprintf(stderr, "[mipsrec] cyc=%u pc=%08x ra=%08x sp=%08x SR=%08x Cause=%08x "
-				"EPC=%08x istat=%04x imask=%04x next=%u comp=%u interp=%u resets=%u\n",
+				"EPC=%08x istat=%04x imask=%04x next=%u comp=%u interp=%u resets=%u jrds=%u\n",
 				regs->cycle, regs->pc, regs->GPR.n.ra, regs->GPR.n.sp,
 				regs->CP0.n.SR, regs->CP0.n.Cause, regs->CP0.n.EPC,
 				psxHu32(0x1070) & 0xffff, psxHu32(0x1074) & 0xffff,
 				regs->next_interupt - regs->cycle, rec_stat_compiled,
-				rec_stat_interpreted, rec_stat_resets);
+				rec_stat_interpreted, rec_stat_resets, rec_stat_jr_ds_fast);
 		}
 		if (!loop || !rec_run_loop(regs))
 			rec_exec_one(regs);
@@ -935,6 +936,74 @@ uint32_t rec_interpret_jump(uint32_t pc)
 	psxRegs.pc = pc - 4;
 	rec_interpret_block(&psxRegs);
 	return psxRegs.pc;
+}
+
+/* Might 'code' read or write GPR 'r'? Errs towards yes: it compares every
+ *  register field, whatever the instruction's format. */
+static int rec_insn_uses_gpr(uint32_t code, uint32_t r)
+{
+	const uint32_t op = code >> 26;
+
+	if (r == 0)
+		return 0;
+	if (op == 0x02)		/* J */
+		return 0;
+	if (op == 0x03)		/* JAL */
+		return r == 31;
+	if (op == 0x01 && (code & (0x10 << 16)) && r == 31)
+		return 1;	/* BLTZAL/BGEZAL */
+	return ((code >> 21) & 0x1f) == r || ((code >> 16) & 0x1f) == r ||
+	       ((code >> 11) & 0x1f) == r;
+}
+
+/* Called from emitted code for a JR whose delay slot holds a load: 'pc' is
+ *  the delay slot, 'target' the jump target (read before the delay slot
+ *  ran). The loaded value arrives one instruction late, which only matters
+ *  when the instruction at the target uses that register. When it doesn't
+ *  (a function epilogue's 'jr ra; lw s0,..(sp)', mostly), do the load here;
+ *  otherwise, and for anything unusual, interpret. Returns the new PC. */
+uint32_t rec_jr_ds_load(uint32_t pc, uint32_t target)
+{
+	const uint32_t code = OPCODE_AT(pc);
+	const uint32_t op = code >> 26;
+	const uint32_t rt = (code >> 16) & 0x1f;
+	const uint32_t addr = psxRegs.GPR.r[(code >> 21) & 0x1f] + (int16_t)code;
+	uint32_t val;
+
+	/* LB LH LW LBU LHU only (LWL/LWR merge with the old value) */
+	if (op < 0x20 || op > 0x25 || op == 0x22)
+		goto interp;
+	if ((target & 3) || !rec_pc_ok(target) ||
+	    rec_insn_uses_gpr(OPCODE_AT(target), rt))
+		goto interp;
+	/* data breakpoints armed: the interpreter checks them */
+	if ((psxRegs.CP0.n.DCIC & 0x06800000) == 0x06800000)
+		goto interp;
+	switch (op) {
+	case 0x20: val = (int8_t)rec_mem_read8(addr); break;
+	case 0x24: val = rec_mem_read8(addr); break;
+	case 0x21:
+		if (addr & 1)
+			goto interp;
+		val = (int16_t)rec_mem_read16(addr);
+		break;
+	case 0x25:
+		if (addr & 1)
+			goto interp;
+		val = rec_mem_read16(addr);
+		break;
+	default: /* 0x23 */
+		if (addr & 3)
+			goto interp;
+		val = rec_mem_read32(addr);
+		break;
+	}
+	if (rt)
+		psxRegs.GPR.r[rt] = val;
+	rec_stat_jr_ds_fast++;
+	return target;
+interp:
+	return rec_interpret_jump(pc);
 }
 
 

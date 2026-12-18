@@ -694,24 +694,27 @@ static void recJAL()
 	iJumpAL(_Target_ * 4 + (pc & 0xf0000000), (pc + 4));
 }
 
-/* ReARMed: see rec_interpret_jump() in recompiler.c */
-uint32_t rec_interpret_jump(uint32_t pc);
+/* ReARMed: see rec_jr_ds_load() in recompiler.c */
+uint32_t rec_jr_ds_load(uint32_t pc, uint32_t target);
 
 static void recJR_load_delay()
 {
-	// All PS1 regs go back to psxRegs: the interpreter runs the jump, its
-	//  delay slot and the delayed load, and returns the new PC in $v0.
+	// All PS1 regs go back to psxRegs. rec_jr_ds_load() does the delay
+	//  slot's load in C, or has the interpreter run the jump when the
+	//  load's delay matters, and returns the new PC in $v0.
 	regClearJump();
+	uint32_t br1 = regMipsToHost(_Rs_, REG_LOADBRANCH, REG_REGISTERBRANCH);
 
 	LI32(MIPSREG_A0, pc);
-	JAL(rec_interpret_jump);
-	NOP(); // <BD>
+	JAL(rec_jr_ds_load);
+	MOV(MIPSREG_A1, br1); // <BD>
 
 	// If new PC is unknown, cannot use 'fastpath' return
 	const uint8_t use_fastpath_return = 0;
 
 	rec_recompile_end_part1();
 	pc += 4;
+	regUnlock(br1);
 
 	rec_recompile_end_part2(use_fastpath_return);
 
