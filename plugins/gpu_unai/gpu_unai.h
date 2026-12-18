@@ -376,6 +376,13 @@ struct gpu_unai_t {
 	gpu_unai_config_t config;
 
 	u8  LightLUT[32*32];    // 5-bit lighting LUT (gpu_inner_light.h)
+
+	// 4-bit polygon spans read their texels from TBA4, with texel rows
+	//  2048 >> tex4_rs bytes apart: VRAM itself (tex4_rs 0, as set by
+	//  gpuSetTexture()) or a packed copy of the texture page (tex4_rs 4, rows
+	//  128 bytes apart), see tex4_select() in gpulib_if.cpp
+	const u8* TBA4;
+	u32 tex4_rs;
 };
 
 static __attribute__((aligned(32))) gpu_unai_t gpu_unai;

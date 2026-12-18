@@ -188,6 +188,34 @@ void gpuClearImage(PtrUnion packet)
 		gpu_fill_asm(pixel, le32_to_u32(rgb), w0, h0);
 		return;
 #endif
+#ifdef GPU_UNAI_FILL_PREPARE_FOR_STORE
+		// MIPS with 32-byte cache lines (74K): a store that misses reads
+		//  the whole line from memory first, though the fill overwrites all
+		//  of it. x0 and w0 are multiples of 16 pixels (32 bytes) and VRAM
+		//  is aligned to at least 64 bytes, so every row is whole lines:
+		//  each is allocated with PREF 30 (PrepareForStore, no read) and
+		//  written in full right after.
+		{
+			y0 = (FRAME_WIDTH - w0)>>1;
+			w0>>=4;
+			do {
+				x0=w0;
+				do {
+					__asm__ __volatile__ ("pref 30, 0(%0)" : : "r" (pixel) : "memory");
+					pixel[0] = rgb;
+					pixel[1] = rgb;
+					pixel[2] = rgb;
+					pixel[3] = rgb;
+					pixel[4] = rgb;
+					pixel[5] = rgb;
+					pixel[6] = rgb;
+					pixel[7] = rgb;
+					pixel += 8;
+				} while (--x0);
+				pixel += y0;
+			} while (--h0);
+		}
+#else
 		{
 			y0 = (FRAME_WIDTH - w0)>>1;
 			w0>>=3;
@@ -203,6 +231,7 @@ void gpuClearImage(PtrUnion packet)
 				pixel += y0;
 			} while (--h0);
 		}
+#endif
 	}
 }
 

@@ -312,6 +312,13 @@ CFLAGS += -DGPU_UNAI_NO_OLD
 endif
 $(OBJDIR)/plugins/gpu_unai/gpulib_if.o: plugins/gpu_unai/*.h
 $(OBJDIR)/plugins/gpu_unai/gpulib_if.o: CFLAGS += -DREARMED -DUSE_GPULIB=1
+# MIPS 74K (e.g. the R36SX's HiChip E3100): texel prefetch 4 pixels ahead,
+# fills a 32-byte cache line at a time with PREF 30, DSP ASE r2 indexed
+# loads. Only for cores with 32-byte D-cache lines and the DSP ASE r2.
+ifeq "$(GPU_UNAI_MIPS74K)" "1"
+$(OBJDIR)/plugins/gpu_unai/gpulib_if.o: CFLAGS += -mdspr2 \
+	-DGPU_UNAI_TEX_PREFETCH=4 -DGPU_UNAI_FILL_PREPARE_FOR_STORE
+endif
 $(OBJDIR)/frontend/menu.o $(OBJDIR)/frontend/plugin_lib.o: CFLAGS += -DBUILTIN_GPU_UNAI
 ifneq ($(DEBUG), 1)
 $(OBJDIR)/plugins/gpu_unai/gpulib_if.o \

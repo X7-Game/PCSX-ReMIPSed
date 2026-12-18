@@ -26,6 +26,22 @@
 // Inner loop driver instantiation file
 
 ///////////////////////////////////////////////////////////////////////////////
+// Texel prefetch distance in pixels for textured polygon spans (0: off).
+//  VRAM rows are 2048 bytes apart, so on a cache with 8 KB ways (MIPS 74K:
+//  32 KB, 4-way) the rows of a texture column share a handful of sets and a
+//  span walking across rows misses on almost every texel; asking early
+//  overlaps the misses. 4 was best on the R36SX.
+#ifndef GPU_UNAI_TEX_PREFETCH
+#define GPU_UNAI_TEX_PREFETCH 0
+#endif
+
+// MIPS DSP ASE r2 (-mdspr2): indexed loads in the 4-bit polygon span
+#if defined(__mips_dsp) && defined(__mips_isa_rev) && (__mips_isa_rev >= 2)
+#define GPU_UNAI_MIPS_DSP_LOADS 1
+#else
+#define GPU_UNAI_MIPS_DSP_LOADS 0
+#endif
+
 //  Option Masks (CF template paramter): ds gttm mcbl
 #define  CF_LIGHT     ((CF>> 0)&1) // Lighting
 #define  CF_BLEND     ((CF>> 1)&1) // Blending
@@ -716,6 +732,28 @@ endpolynotextgou:
 
 		const le16_t* TBA_ = gpu_unai.inn.TBA;
 		const le16_t* CBA_; if (CF_TEXTMODE!=3) CBA_ = gpu_unai.inn.CBA;
+		// 4-bit: texel rows are 2048 >> rs4 bytes apart, in VRAM (rs4 0) or
+		//  in a packed copy of the page (see tex4_select() in gpulib_if.cpp)
+		const u8* TBA4_; u32 rs4;
+		if (CF_TEXTMODE==1) { TBA4_ = gpu_unai.TBA4; rs4 = gpu_unai.tex4_rs; }
+
+		// Texel prefetch (GPU_UNAI_TEX_PREFETCH above). The texel PF pixels
+		//  ahead is about this pixel's plus a fixed number of bytes for the
+		//  whole span; a prefetch only needs to be close (a texel or row off,
+		//  or across a texture-window wrap, costs nothing but that prefetch)
+		//  and it cannot fault.
+		const s32 PF = GPU_UNAI_TEX_PREFETCH;
+		s32 pf_d = 0;
+		if (PF) {
+			const s32 du = gpu_unai.inn.u_inc * PF, dv = gpu_unai.inn.v_inc * PF;
+			if (CF_TEXTMODE==1) pf_d = (dv >> 10) * (s32)(2048u >> rs4) + (du >> 11);
+			if (CF_TEXTMODE==2) pf_d = (dv >> 10) * 2048 + (du >> 10);
+			if (CF_TEXTMODE==3) pf_d = (dv >> 10) * 2048 + (du >> 10) * 2;
+		}
+#if GPU_UNAI_MIPS_DSP_LOADS
+		// 4-bit: prefetch base, so the loop prefetches base + texel offset
+		const u8* TBA4pf_; if (CF_TEXTMODE==1) TBA4pf_ = TBA4_ + pf_d;
+#endif
 
 		u32 bgr0888;
 
@@ -744,21 +782,48 @@ endpolynotextgou:
 			//           (UNAI originally used 16.16)
 			if (CF_TEXTMODE==1) {  //  4bpp (CLUT)
 				u32 tu = (l_u >> 10) & mask_v00u;
-				u32 tv =  l_v & (mask_v00u >> 13);
-				u8 rgb=((u8*)TBA_)[tv+(tu>>1)];
+				u32 tv = (l_v & (mask_v00u >> 13)) >> rs4;
+#if GPU_UNAI_MIPS_DSP_LOADS
+				// The DSP ASE's indexed loads take base + index without an
+				//  add: lbux for the texel byte, lhx for the CLUT entry. lhx
+				//  sign-extends, so the zero test is on the 32-bit value
+				//  (zero only if the entry is) and uSrc keeps the low half.
+				const u32 off = tv + (tu>>1);
+				u32 rgb, c;
+				if (PF) __asm__ ("prefx 6, %0(%1)" : : "r" (off), "r" (TBA4pf_));
+				// what each load reads, so stores can't move across it: a
+				//  4-bit page (packed or in VRAM) and a 16-entry CLUT
+				__asm__ ("lbux %0, %1(%2)" : "=r" (rgb)
+				         : "r" (off), "r" (TBA4_),
+				           "m" (*(const u8 (*)[256 * 2048])TBA4_));
+				const u32 ci = ((rgb>>((tu&1)<<2))&0xf) << 1;
+				__asm__ ("lhx %0, %1(%2)" : "=r" (c)
+				         : "r" (ci), "r" (CBA_),
+				           "m" (*(const le16_t (*)[16])CBA_));
+				if (!c) goto endpolytext;
+				uSrc = c & 0xffff;
+#else
+				const u8 *tp = TBA4_ + tv + (tu>>1);
+				if (PF) __builtin_prefetch(tp + pf_d);
+				u8 rgb = *tp;
 				uSrc=le16_to_u16(CBA_[(rgb>>((tu&1)<<2))&0xf]);
 				if (!uSrc) goto endpolytext;
+#endif
 			}
 			if (CF_TEXTMODE==2) {  //  8bpp (CLUT)
 				u32 tu = (l_u >> 10) & mask_v00u;
 				u32 tv =  l_v & (mask_v00u >> 13);
-				uSrc = le16_to_u16(CBA_[((u8*)TBA_)[tv+tu]]);
+				const u8 *tp = (const u8*)TBA_ + tv + tu;
+				if (PF) __builtin_prefetch(tp + pf_d);
+				uSrc = le16_to_u16(CBA_[*tp]);
 				if (!uSrc) goto endpolytext;
 			}
 			if (CF_TEXTMODE==3) {  // 16bpp
 				u32 tu = (l_u >> 10) & mask_v00u;
 				u32 tv = (l_v >> 1) & (mask_v00u >> 14);
-				uSrc = le16_to_u16(TBA_[tv+tu]);
+				const le16_t *tp = TBA_ + tv + tu;
+				if (PF) __builtin_prefetch((const u8*)tp + pf_d);
+				uSrc = le16_to_u16(*tp);
 				if (!uSrc) goto endpolytext;
 			}
 
