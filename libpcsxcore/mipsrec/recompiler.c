@@ -61,19 +61,31 @@ static uint32_t rec_mem_read32(uint32_t a) { return psxMemRead32(&psxRegs, a); }
 static void rec_mem_write8 (uint32_t a, uint32_t v) { psxMemWrite8 (&psxRegs, a, v); }
 static void rec_mem_write16(uint32_t a, uint32_t v) { psxMemWrite16(&psxRegs, a, v); }
 static void rec_mem_write32(uint32_t a, uint32_t v) { psxMemWrite32(&psxRegs, a, v); }
+/* Constant HW register addresses (rec_lsu_hw.cpp.h): straight to psxHw*,
+ *  which is where psxMem* would end up, without its page lookup. */
+static inline int rec_is_hwreg(uint32_t a)
+{
+	const uint32_t t = a >> 16;
+	return (t == 0x1f80 || t == 0x9f80 || t == 0xbf80) && (a & 0xffff) >= 0x400;
+}
+static uint8_t  rec_hw_read8 (uint32_t a) { return rec_is_hwreg(a) ? psxHwRead8 (&psxRegs, a) : psxMemRead8 (&psxRegs, a); }
+static uint16_t rec_hw_read16(uint32_t a) { return rec_is_hwreg(a) ? psxHwRead16(&psxRegs, a) : psxMemRead16(&psxRegs, a); }
+static uint32_t rec_hw_read32(uint32_t a) { return rec_is_hwreg(a) ? psxHwRead32(&psxRegs, a) : psxMemRead32(&psxRegs, a); }
+static void rec_hw_write8 (uint32_t a, uint32_t v) { if (rec_is_hwreg(a)) psxHwWrite8 (&psxRegs, a, v); else psxMemWrite8 (&psxRegs, a, v); }
+static void rec_hw_write16(uint32_t a, uint32_t v) { if (rec_is_hwreg(a)) psxHwWrite16(&psxRegs, a, v); else psxMemWrite16(&psxRegs, a, v); }
+static void rec_hw_write32(uint32_t a, uint32_t v) { if (rec_is_hwreg(a)) psxHwWrite32(&psxRegs, a, v); else psxMemWrite32(&psxRegs, a, v); }
 #define psxMemRead8   rec_mem_read8
 #define psxMemRead16  rec_mem_read16
 #define psxMemRead32  rec_mem_read32
 #define psxMemWrite8  rec_mem_write8
 #define psxMemWrite16 rec_mem_write16
 #define psxMemWrite32 rec_mem_write32
-/* HW registers too: psxMem* reach ReARMed's psxHw* and also cover KSEG1. */
-#define psxHwRead8    rec_mem_read8
-#define psxHwRead16   rec_mem_read16
-#define psxHwRead32   rec_mem_read32
-#define psxHwWrite8   rec_mem_write8
-#define psxHwWrite16  rec_mem_write16
-#define psxHwWrite32  rec_mem_write32
+#define psxHwRead8    rec_hw_read8
+#define psxHwRead16   rec_hw_read16
+#define psxHwRead32   rec_hw_read32
+#define psxHwWrite8   rec_hw_write8
+#define psxHwWrite16  rec_hw_write16
+#define psxHwWrite32  rec_hw_write32
 
 /* PCSX4ALL's direct device calls (rec_lsu_hw.cpp.h) are not emitted for
  *  ReARMed: every HW register goes through psxMem*. These keep that code
@@ -785,7 +797,13 @@ psxRegisters psxRegs;
 Rcnt rcnts[4];
 
 uint64_t rec_run_block(void *code, void *regs, uint32_t pc);
+#ifdef REC_LOOP_STATS
+int rec_run_loop(psxRegisters *regs, uint32_t *stats);
+static uint32_t rec_loop_stats[2];	/* blocks run in the loop, self-loops */
+#define rec_run_loop(r_) rec_run_loop(r_, rec_loop_stats)
+#else
 int rec_run_loop(psxRegisters *regs);
+#endif
 
 static uint32_t rec_depth;          /* nested block execution (HLE softcalls) */
 static uint8_t  rec_reset_pending;  /* code buffer full while nested */
@@ -811,12 +829,17 @@ static inline uintptr_t *rec_block_ptr(uint32_t pc)
  *  interpreted after recompiled code enabled the GTE raises a bogus
  *  coprocessor-unusable exception (Crash Bandicoot 3 at boot, Tekken 3
  *  loading a fight). new_dynarec does the same before interpreting. */
+static void rec_int_sync(void);
+static uint32_t rec_int_cu;
+
 static void rec_interpret_block(psxRegisters *regs)
 {
 	rec_stat_interpreted++;
-	psxInt.Notify(R3000ACPU_NOTIFY_AFTER_LOAD, NULL);
+	rec_int_sync();
 	psxInt.ExecuteBlock(regs, EXEC_CALLER_OTHER);
 	psxInt.Notify(R3000ACPU_NOTIFY_BEFORE_SAVE, NULL);
+	/* an MTC0 it ran set the table up for the SR it wrote */
+	rec_int_cu = regs->CP0.n.SR & 0xf0000000;
 }
 
 static void rec_exec_one(psxRegisters *regs)
@@ -892,6 +915,10 @@ static void recExecute(psxRegisters *regs)
 				regs->next_interupt - regs->cycle, rec_stat_compiled,
 				rec_stat_interpreted, rec_stat_resets, rec_stat_jr_ds_fast,
 				rec_stat_jr_ds_step);
+#ifdef REC_LOOP_STATS
+			fprintf(stderr, "[mipsrec] loop blocks=%u self=%u\n",
+				rec_loop_stats[0], rec_loop_stats[1]);
+#endif
 		}
 		if (!loop || !rec_run_loop(regs))
 			rec_exec_one(regs);
@@ -939,22 +966,42 @@ uint32_t rec_interpret_jump(uint32_t pc)
 	return psxRegs.pc;
 }
 
-/* Might 'code' read or write GPR 'r'? Errs towards yes: it compares every
- *  register field, whatever the instruction's format. */
+/* Might 'code' read or write GPR 'r'? Errs towards yes: past the formats
+ *  below, it compares every register field. */
 static int rec_insn_uses_gpr(uint32_t code, uint32_t r)
 {
 	const uint32_t op = code >> 26;
+	const uint32_t rs = (code >> 21) & 0x1f, rt = (code >> 16) & 0x1f;
 
 	if (r == 0)
 		return 0;
-	if (op == 0x02)		/* J */
+	switch (op) {
+	case 0x02:		/* J */
 		return 0;
-	if (op == 0x03)		/* JAL */
+	case 0x03:		/* JAL */
 		return r == 31;
-	if (op == 0x01 && (code & (0x10 << 16)) && r == 31)
-		return 1;	/* BLTZAL/BGEZAL */
-	return ((code >> 21) & 0x1f) == r || ((code >> 16) & 0x1f) == r ||
-	       ((code >> 11) & 0x1f) == r;
+	case 0x01:		/* BLTZ/BGEZ(AL) */
+		return rs == r || ((code & (0x10 << 16)) && r == 31);
+	case 0x10:		/* COP0 */
+	case 0x12:		/* COP2 */
+		if (code & (1u << 25))
+			return 0;	/* RFE, a GTE command: no GPR */
+		return rt == r;		/* MFCz/CFCz/MTCz/CTCz */
+	case 0x32:		/* LWC2 */
+	case 0x3a:		/* SWC2 */
+		return rs == r;
+	}
+	return rs == r || rt == r || ((code >> 11) & 0x1f) == r;
+}
+
+/* The CU bits of SR the interpreter's coprocessor table was last set up
+ *  for (psxInt.Notify(AFTER_LOAD) does that; so does its own MTC0). */
+static uint32_t rec_int_cu = ~0u;
+
+static void rec_int_sync(void)
+{
+	psxInt.Notify(R3000ACPU_NOTIFY_AFTER_LOAD, NULL);
+	rec_int_cu = psxRegs.CP0.n.SR & 0xf0000000;
 }
 
 /* Called from emitted code for a JR whose delay slot holds a load: 'pc' is
@@ -1001,13 +1048,16 @@ uint32_t rec_jr_ds_load(uint32_t pc, uint32_t target)
 		break;
 	}
 	if (rec_insn_uses_gpr(OPCODE_AT(target), rt)) {
-		/* the interpreter's view of SR etc. first (it clears its
-		 * load-delay state), then the load as doLoad() leaves it */
-		psxInt.Notify(R3000ACPU_NOTIFY_AFTER_LOAD, NULL);
+		/* the interpreter's coprocessor table must match SR (its
+		 * load-delay state is clear whenever recompiled code runs);
+		 * then the load as doLoad() leaves it */
+		if ((psxRegs.CP0.n.SR & 0xf0000000) != rec_int_cu)
+			rec_int_sync();
 		psxRegs.dloadReg[psxRegs.dloadSel ^ 1] = rt;
 		psxRegs.dloadVal[psxRegs.dloadSel ^ 1] = val;
 		psxRegs.pc = target;
 		execI(&psxRegs);	/* steps until no load is pending */
+		rec_int_cu = psxRegs.CP0.n.SR & 0xf0000000;
 		rec_stat_jr_ds_step++;
 		return psxRegs.pc;
 	}
@@ -1092,6 +1142,7 @@ static void recNotify(enum R3000Anote note, void *data)
 			break;
 		case R3000ACPU_NOTIFY_AFTER_LOAD:
 		case R3000ACPU_NOTIFY_AFTER_LOAD_STATE:
+			rec_int_cu = ~0u;	/* resync the interpreter before using it */
 			/* non-null 'data': HLE softcall sync only, RAM unchanged */
 			if (data == NULL) {
 				isolated = 0;
@@ -1145,6 +1196,7 @@ static void recApplyConfig(void)
 			rec_reset_pending = 1;
 	}
 	intApplyConfig();
+	rec_int_cu = ~0u;	/* it set the coprocessor table up again */
 }
 
 static void recCpuShutdown(void)

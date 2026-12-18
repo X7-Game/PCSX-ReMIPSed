@@ -212,6 +212,10 @@ OBJS += libpcsxcore/mipsrec/recompiler.o \
 	libpcsxcore/mipsrec/host_asm.o \
 	libpcsxcore/mipsrec/rec_entry.o
 $(OBJDIR)/libpcsxcore/mipsrec/%.o: CFLAGS += -DSHMEM_MIRRORING -D_GNU_SOURCE
+ifeq "$(MIPSREC_LOOP_STATS)" "1"
+# debug: count the blocks the dispatch loop runs (MIPSREC_TRACE=1 prints them)
+$(OBJDIR)/libpcsxcore/mipsrec/%.o: CFLAGS += -DREC_LOOP_STATS
+endif
 LDLIBS += -lrt
 else ifeq "$(DYNAREC)" "ari64"
  OBJS += libpcsxcore/new_dynarec/new_dynarec.o

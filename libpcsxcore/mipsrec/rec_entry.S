@@ -139,8 +139,14 @@ rec_run_block:
 	.type	rec_run_loop, @function
 	.ent	rec_run_loop
 rec_run_loop:
-	addiu	$sp, $sp, -64
+	addiu	$sp, $sp, -80
 	sw	$ra, 60($sp)
+#ifdef REC_LOOP_STATS
+	sw	$a1, 76($sp)		# uint32_t stats[2]: blocks, self-loops
+	sw	$zero, 64($sp)
+	sw	$zero, 68($sp)
+	sw	$zero, 72($sp)
+#endif
 	sw	$fp, 56($sp)
 	sw	$s7, 52($sp)
 	sw	$s6, 48($sp)
@@ -164,6 +170,18 @@ rec_run_loop:
 
 	# a block returned: $v0 = new pc, $v1 = cycles, $t3 = regs->cycle
 after_block:
+#ifdef REC_LOOP_STATS
+	lw	$t8, 64($sp)		# pc of the last block
+	lw	$t9, 68($sp)
+	addiu	$t9, $t9, 1
+	sw	$t9, 68($sp)
+	bne	$t8, $v0, 2f
+	sw	$v0, 64($sp)		# <BD>
+	lw	$t9, 72($sp)
+	addiu	$t9, $t9, 1
+	sw	$t9, 72($sp)
+2:
+#endif
 	lw	$t4, RO_NEXT_INTERUPT($fp)
 	lbu	$t5, RO_BIOS_FUNCS_HOOKED($fp)
 	lw	$t6, RO_BIOS_BRANCH_CHECK($fp)
@@ -210,6 +228,17 @@ exit0:
 exit1:
 	addiu	$v0, $zero, 1
 exit:
+#ifdef REC_LOOP_STATS
+	lw	$t9, 76($sp)
+	lw	$t8, 0($t9)
+	lw	$t7, 68($sp)
+	addu	$t8, $t8, $t7
+	sw	$t8, 0($t9)
+	lw	$t8, 4($t9)
+	lw	$t7, 72($sp)
+	addu	$t8, $t8, $t7
+	sw	$t8, 4($t9)
+#endif
 	lw	$gp, 20($sp)
 	lw	$s0, 24($sp)
 	lw	$s1, 28($sp)
@@ -222,7 +251,7 @@ exit:
 	lw	$fp, 56($sp)
 	lw	$ra, 60($sp)
 	jr	$ra
-	addiu	$sp, $sp, 64		# <BD>
+	addiu	$sp, $sp, 80		# <BD>
 
 	.end	rec_run_loop
 	.size	rec_run_loop, .-rec_run_loop
