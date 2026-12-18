@@ -1256,7 +1256,11 @@ void retro_get_system_info(struct retro_system_info *info)
 #define GIT_VERSION ""
 #endif
    memset(info, 0, sizeof(*info));
+#ifdef MIPSREC
+   info->library_name     = "PCSX-ReMIPSed";
+#else
    info->library_name     = "PCSX-ReARMed";
+#endif
    info->library_version  = "r26" GIT_VERSION;
    info->valid_extensions = "bin|cue|img|mdf|pbp|toc|cbn|m3u|chd|iso|exe";
    info->need_fullpath    = true;
@@ -1970,7 +1974,7 @@ static void show_enabled_hacks(void)
       p += strlen(p);
       count++;
    }
-#if !defined(DRC_DISABLE) && !defined(LIGHTREC)
+#if !defined(DRC_DISABLE) && !defined(LIGHTREC) && !defined(MIPSREC)
    if (ndrc_g.hacks & (NDHACK_NO_SMC_CHECK|NDHACK_GTE_UNNEEDED|NDHACK_GTE_NO_FLAGS|
                        NDHACK_NO_LD_DELAY)) {
       snprintf(p, sizeof(msg) - (p - msg), "%s%s", count ? ", " : "",
@@ -2585,7 +2589,7 @@ static void update_variables(bool in_flight)
          Config.cycle_multiplier = 10000 / psxclock;
    }
 
-#if !defined(DRC_DISABLE) && !defined(LIGHTREC)
+#if !defined(DRC_DISABLE) && !defined(LIGHTREC) && !defined(MIPSREC)
 #ifdef NDRC_THREAD
    var.value = NULL;
    var.key = "pcsx_rearmed_drc_thread";
@@ -3474,7 +3478,7 @@ static void print_internal_fps(void)
          char str[64];
 
          if (display_internal_fps > 1) {
-#if !defined(DRC_DISABLE) && !defined(LIGHTREC)
+#if !defined(DRC_DISABLE) && !defined(LIGHTREC) && !defined(MIPSREC)
             if (ndrc_g.did_compile) {
                pos = snprintf(str, sizeof(str), "DRC: %d ", ndrc_g.did_compile);
                ndrc_g.did_compile = 0;

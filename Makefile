@@ -200,6 +200,19 @@ ifeq ($(MMAP_WIN32),1)
 $(OBJDIR)/deps/lightning/lib/lightning.o: CFLAGS += -Dmprotect=_mprotect # deps/mman
 $(OBJDIR)/deps/lightning/lib/jit_print.o: CFLAGS += -w
 endif
+else ifeq "$(DYNAREC)" "mipsrec"
+# PCSX4ALL's MIPS-to-MIPS recompiler (PCSX-ReMIPSed). MIPS32r2 hosts only.
+ifneq "$(ARCH)" "mips"
+$(error DYNAREC=mipsrec needs ARCH=mips)
+endif
+CFLAGS += -DMIPSREC
+OBJS += libpcsxcore/mipsrec/recompiler.o \
+	libpcsxcore/mipsrec/mem_mapping.o \
+	libpcsxcore/mipsrec/mips_codegen.o \
+	libpcsxcore/mipsrec/host_asm.o \
+	libpcsxcore/mipsrec/rec_entry.o
+$(OBJDIR)/libpcsxcore/mipsrec/%.o: CFLAGS += -DSHMEM_MIRRORING -D_GNU_SOURCE
+LDLIBS += -lrt
 else ifeq "$(DYNAREC)" "ari64"
  OBJS += libpcsxcore/new_dynarec/new_dynarec.o
  OBJS += libpcsxcore/new_dynarec/pcsxmem.o

@@ -161,7 +161,7 @@ cycle_multiplier_overrides[] =
 	{ 174, { "SLES00477" } },
 	/* Brave Fencer Musashi - cd sectors arrive too fast */
 	{ 170, { "SLUS00726", "SLPS01490" } },
-#if defined(DRC_DISABLE) || defined(LIGHTREC) /* ari64 drc has a hack for this game */
+#if defined(DRC_DISABLE) || defined(LIGHTREC) || defined(MIPSREC) /* ari64 drc has a hack for this game */
 	/* Parasite Eve II - internal timer checks */
 	{ 125, { "SLUS01042", "SLUS01055", "SLES02558", "SLES12558" } },
 	{ 125, { "SLES02559", "SLES12559", "SLES02560", "SLES12560" } },
@@ -184,7 +184,7 @@ cycle_multiplier_overrides[] =
 	/* Vib-Ribbon - cd timing issues (PAL+ari64drc only?) */
 	{ 200, { "SCES02873" } },
 	/* Zero Divide - sometimes too fast */
-#ifdef LIGHTREC
+#if defined(LIGHTREC) || defined(MIPSREC)
 	{ 222, // missing gte stalling
 #else
 	{ 200,

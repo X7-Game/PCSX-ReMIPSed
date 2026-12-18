@@ -11,7 +11,7 @@ USE_LIBRETRO_VFS ?= 1
 NDRC_THREAD ?= 1
 GNU_LINKER ?= 1
 
-# Dynarec options: lightrec, ari64
+# Dynarec options: lightrec, ari64, mipsrec (MIPS hosts: the PCSX-ReMIPSed core)
 DYNAREC ?= lightrec
 
 ifeq ($(platform),)
@@ -116,6 +116,9 @@ DUMMY := $(shell git config --global --add safe.directory /builds/libretro/pcsx_
 endif
 
 TARGET_NAME := pcsx_rearmed
+ifeq ($(DYNAREC),mipsrec)
+TARGET_NAME := pcsx_remipsed
+endif
 # skip compiler wrappers like ccache when detecting
 CC_NOWRAP := $(firstword $(filter-out ccache sccache distcc %/ccache %/sccache %/distcc,$(CC)))
 ARCH_DETECTED := $(shell $(CC_NOWRAP) -dumpmachine $(CFLAGS) | awk -F- '{print $$1}')

@@ -26,6 +26,9 @@
 #include <stdio.h>
 #include <assert.h>
 #include "psxmem.h"
+#ifdef MIPSREC
+#include "mipsrec/mem_mapping.h"
+#endif
 #include "psxmem_map.h"
 #include "r3000a.h"
 #include "psxhw.h"
@@ -237,6 +240,11 @@ int psxMemInit(void)
 
 	if (LIGHTREC_CUSTOM_MAP)
 		ret = lightrec_init_mmap();
+#ifdef MIPSREC
+	// PS1 memory at the fixed address the MIPS recompiler's code expects
+	else if (rec_mmap_psx_mem() == 0)
+		ret = 0;
+#endif
 	else
 		ret = psxMemInitMap();
 	if (ret) {
@@ -335,6 +343,10 @@ void psxMemReset() {
 void psxMemShutdown() {
 	if (LIGHTREC_CUSTOM_MAP)
 		lightrec_free_mmap();
+#ifdef MIPSREC
+	else if (rec_psx_mem_is_mapped())
+		rec_munmap_psx_mem();
+#endif
 	else
 		psxMemFreeMap();
 
