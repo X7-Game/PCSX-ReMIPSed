@@ -130,6 +130,16 @@ extern uint32_t cycle_multiplier;
 
 /* Load-delay checks at compile time */
 #include "rec_loaddelay.h"
+#include "rec_offsets.h"
+
+/* rec_entry.S uses these */
+_Static_assert(offsetof(psxRegisters, pc) == RO_PC, "RO_PC");
+_Static_assert(offsetof(psxRegisters, cycle) == RO_CYCLE, "RO_CYCLE");
+_Static_assert(offsetof(psxRegisters, next_interupt) == RO_NEXT_INTERUPT, "RO_NEXT_INTERUPT");
+_Static_assert(offsetof(psxRegisters, stop) == RO_STOP, "RO_STOP");
+_Static_assert(offsetof(psxRegisters, biosFuncsHooked) == RO_BIOS_FUNCS_HOOKED, "RO_BIOS_FUNCS_HOOKED");
+_Static_assert(offsetof(psxRegisters, biosBranchCheck) == RO_BIOS_BRANCH_CHECK, "RO_BIOS_BRANCH_CHECK");
+_Static_assert(sizeof(psxRegs.stop) == 1 && sizeof(psxRegs.biosFuncsHooked) == 1, "u8 fields");
 
 /* Standard console logging */
 #define REC_LOG(...) printf("mipsrec: " __VA_ARGS__)
@@ -300,6 +310,7 @@ static inline uint8_t IsFuzzyScratchpadAddr(const uint32_t reg)  { return iRegs[
 static uint8_t recMemBase[RECMEM_SIZE] __attribute__((aligned(4096)));
 static uint32_t rec_stat_compiled, rec_stat_interpreted, rec_stat_resets;
 static uint32_t rec_mem_limit = RECMEM_SIZE_MAX;   /* MIPSREC_MEM_LIMIT for tests */
+static uint8_t rec_loop_on = 1;     /* rec_run_loop() between blocks; MIPSREC_LOOP=0: off */
 
 
 uint32_t        *recMem;                /* Where does next emitted opcode in block go? */
@@ -677,6 +688,8 @@ static int recInit()
 		rec_mem_limit = RECMEM_SIZE_MAX;
 		if (e && atoi(e) > 0 && (uint32_t)atoi(e) * 1024 < RECMEM_SIZE_MAX)
 			rec_mem_limit = (uint32_t)atoi(e) * 1024;
+		e = getenv("MIPSREC_LOOP");
+		rec_loop_on = !(e && e[0] == '0');
 	}
 	memset(veneer_target, 0, sizeof(veneer_target));
 	veneer_count = 0;
@@ -767,6 +780,7 @@ psxRegisters psxRegs;
 Rcnt rcnts[4];
 
 uint64_t rec_run_block(void *code, void *regs, uint32_t pc);
+int rec_run_loop(psxRegisters *regs);
 
 static uint32_t rec_depth;          /* nested block execution (HLE softcalls) */
 static uint8_t  rec_reset_pending;  /* code buffer full while nested */
@@ -841,15 +855,24 @@ static inline void rec_after_block(psxRegisters *regs)
 		recReset();
 }
 
+/* Blocks run one after another in rec_run_loop() (rec_entry.S), which
+ *  comes back here when C is needed: an event is due, stop is set, a block
+ *  must be compiled or interpreted, or an HLE BIOS hook or branch check
+ *  needs rec_after_block(). Each block is still preceded by the event and
+ *  stop checks and followed by rec_after_block()'s, as in the loop below.
+ *  (recExecuteBlock() runs one block at a time: HLE softcalls rely on it.) */
 static void recExecute(psxRegisters *regs)
 {
+	const int loop = rec_loop_on && rec_mem_mapped;
+
 	rec_depth++;
 	for (;;) {
 		if ((int32_t)(regs->cycle - regs->next_interupt) >= 0)
 			gen_interupt(&regs->CP0);
 		if (regs->stop)
 			break;
-		rec_exec_one(regs);
+		if (!loop || !rec_run_loop(regs))
+			rec_exec_one(regs);
 		rec_after_block(regs);
 	}
 	rec_depth--;

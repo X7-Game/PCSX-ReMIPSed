@@ -92,6 +92,140 @@ rec_run_block:
 
 	.end	rec_run_block
 	.size	rec_run_block, .-rec_run_block
+
+/*
+ * int rec_run_loop(psxRegisters *regs)
+ *
+ * Runs recompiled blocks one after another from regs->pc, without coming
+ * back to C between them, for as long as nothing needs C. It checks what
+ * recExecute() checks around every block, in the same order:
+ *   after a block: an HLE BIOS hook at the new pc (biosFuncsHooked set and
+ *     pc at A0h/B0h/C0h), or pc == biosBranchCheck, ends the loop, so that
+ *     rec_after_block() runs for that pc;
+ *   before a block: an event due (cycle - next_interupt >= 0) or stop set
+ *     ends it; so does a pc outside RAM and ROM, or one whose block isn't
+ *     compiled yet.
+ * Returns 0 if it ran no block (the caller then compiles or interprets the
+ * block at regs->pc), 1 otherwise. regs->pc and regs->cycle are up to date
+ * on return. The caller has just checked for events and stop.
+ *
+ * Needs the code pointer tables mapped at REC_RAM_VADDR (rec_mem_mapped):
+ * the block for pc is *(REC_RAM_VADDR | (pc & 0xffffff)).
+ *
+ * Blocks are entered with jalr from one place, so $ra (and 16($sp), for
+ * blocks that call C and reload it) is block_return, and the CPU's return
+ * prediction gets their closing 'jr $ra' right.
+ */
+#include "rec_offsets.h"
+
+/* $t0 = code for the block at pc $v0, or branch to 'fail' */
+.macro	LOOKUP fail
+	lui	$t0, 0x0f80
+	and	$t0, $v0, $t0
+	beqz	$t0, 7f			# RAM, any segment
+	lui	$t2, RO_REC_RAM_VADDR_HI	# <BD>
+	lui	$t0, 0x0ff8
+	and	$t0, $v0, $t0
+	lui	$t1, 0x0fc0
+	bne	$t0, $t1, \fail		# not BIOS ROM either
+	nop				# <BD>
+7:	ins	$t2, $v0, 0, 24
+	lw	$t0, 0($t2)
+	beqz	$t0, \fail		# not compiled
+	nop				# <BD>
+.endm
+
+	.globl	rec_run_loop
+	.type	rec_run_loop, @function
+	.ent	rec_run_loop
+rec_run_loop:
+	addiu	$sp, $sp, -64
+	sw	$ra, 60($sp)
+	sw	$fp, 56($sp)
+	sw	$s7, 52($sp)
+	sw	$s6, 48($sp)
+	sw	$s5, 44($sp)
+	sw	$s4, 40($sp)
+	sw	$s3, 36($sp)
+	sw	$s2, 32($sp)
+	sw	$s1, 28($sp)
+	sw	$s0, 24($sp)
+	sw	$gp, 20($sp)
+
+	move	$fp, $a0		# $fp = &psxRegs
+	bal	1f
+	lw	$v0, RO_PC($fp)		# <BD> $v0 = pc
+1:	addiu	$t0, $ra, block_return - 1b
+	sw	$t0, 16($sp)		# blocks reload their return address here
+
+	LOOKUP	exit0
+	b	run
+	nop				# <BD>
+
+	# a block returned: $v0 = new pc, $v1 = cycles, $t3 = regs->cycle
+after_block:
+	lw	$t4, RO_NEXT_INTERUPT($fp)
+	lbu	$t5, RO_BIOS_FUNCS_HOOKED($fp)
+	lw	$t6, RO_BIOS_BRANCH_CHECK($fp)
+	addu	$t3, $t3, $v1
+	sw	$t3, RO_CYCLE($fp)
+	sw	$v0, RO_PC($fp)
+	bnez	$t5, hooks
+	subu	$t4, $t3, $t4		# <BD> >= 0: an event is due
+hooks_done:
+	beq	$v0, $t6, exit1		# pc == biosBranchCheck
+	lbu	$t7, RO_STOP($fp)	# <BD>
+	bgez	$t4, exit1
+	nop				# <BD>
+	bnez	$t7, exit1
+	nop				# <BD>
+	LOOKUP	exit1
+run:
+	jalr	$t0
+	nop				# <BD>
+block_return:
+	b	after_block
+	lw	$t3, RO_CYCLE($fp)	# <BD>
+
+	# biosFuncsHooked: stop at (pc & ~0xa0000010) == 0xa0 (A0h and B0h)
+	#  or (pc & ~0xa0000000) == 0xc0, as rec_after_block() tests
+hooks:
+	lui	$t0, 0x5fff
+	ori	$t0, $t0, 0xffef
+	and	$t0, $v0, $t0
+	addiu	$t1, $zero, 0xa0
+	beq	$t0, $t1, exit1
+	lui	$t0, 0x5fff		# <BD>
+	ori	$t0, $t0, 0xffff
+	and	$t0, $v0, $t0
+	addiu	$t1, $zero, 0xc0
+	beq	$t0, $t1, exit1
+	nop				# <BD>
+	b	hooks_done
+	nop				# <BD>
+
+exit0:
+	b	exit
+	move	$v0, $zero		# <BD>
+exit1:
+	addiu	$v0, $zero, 1
+exit:
+	lw	$gp, 20($sp)
+	lw	$s0, 24($sp)
+	lw	$s1, 28($sp)
+	lw	$s2, 32($sp)
+	lw	$s3, 36($sp)
+	lw	$s4, 40($sp)
+	lw	$s5, 44($sp)
+	lw	$s6, 48($sp)
+	lw	$s7, 52($sp)
+	lw	$fp, 56($sp)
+	lw	$ra, 60($sp)
+	jr	$ra
+	addiu	$sp, $sp, 64		# <BD>
+
+	.end	rec_run_loop
+	.size	rec_run_loop, .-rec_run_loop
 	.set	pop
 
 	.section .note.GNU-stack,"",%progbits
