@@ -63,6 +63,11 @@
 #include "gpu_inner_blend_arm.h"
 #include "gpu_inner_light_arm.h"
 #endif
+#if defined(__mips_dsp) && defined(__mips_isa_rev) && (__mips_isa_rev >= 2) \
+ && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && defined(__SIZEOF_SIZE_T__) \
+ && __SIZEOF_SIZE_T__ == 4
+#include "gpu_inner_light_mips.h"
+#endif
 #ifndef gpuBlending // gpuBlendingARM
 #define gpuBlending gpuBlendingGeneric
 #endif
