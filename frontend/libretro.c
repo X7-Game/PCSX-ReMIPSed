@@ -458,7 +458,16 @@ static void vout_flip(const void *vram_, int vram_ofs, int bgr24,
    h = min(h, vout_height);
    dest += x * bytes_pp + y * dstride;
 
+#ifdef HAVE_cspace_src_stride
+   cspace_src_stride = sstride;
+#endif
    for (h1 = h; h1-- > 0; dest += dstride) {
+#ifdef HAVE_cspace_src_stride
+      // a load from the next row reaches its page's TLB entry now, so
+      // the converter's prefetches into it aren't dropped (cspace.c)
+      if (h1 > 0)
+         (void)*(volatile const u32 *)(vram + ((vram_ofs + sstride) & vram_mask & ~3));
+#endif
       bgr_to_fb(dest, vram + vram_ofs, w_blit);
       vram_ofs = (vram_ofs + sstride) & vram_mask;
    }

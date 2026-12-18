@@ -7,6 +7,14 @@ extern "C"
 #endif
 
 void bgr555_to_rgb565(void *dst, const void *src, int pixels);
+
+#if defined(__mips__) && !defined(__mips_msa) \
+    && __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__ && !defined(HAVE_bgr555_to_rgb565)
+/* bytes from one source row to the next: the MIPS bgr555 converters
+ * prefetch the next row's data too (a hint only) */
+#define HAVE_cspace_src_stride
+extern int cspace_src_stride;
+#endif
 void bgr888_to_rgb888(void *dst, const void *src, int pixels);
 void bgr888_to_rgb565(void *dst, const void *src, int pixels);
 void rgb888_to_rgb565(void *dst, const void *src, int pixels);

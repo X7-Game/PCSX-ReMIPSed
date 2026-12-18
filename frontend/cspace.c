@@ -65,12 +65,17 @@ static inline uint32_t bgr888_to_rgb565_pair(const uint8_t * __restrict__ src,
  * MIPS without MSA. GCC lowers the 16-byte vectors of the generic version
  * below into code for each 16-bit lane, with spills: about 20 instructions
  * a pixel on a 74K. This converts two pixels per 32-bit word, about 5
- * instructions a pixel, prefetching the source. With
+ * instructions a pixel, prefetching the source, and the same spot
+ * cspace_src_stride bytes on: the caller converts rows of VRAM and says
+ * how far apart they are, so that is the next call's data (a prefetch is
+ * only a hint and can't fault, whatever is there). With
  * CSPACE_MIPS_PREPARE_FOR_STORE (cores with 32-byte D-cache lines only) it
  * also claims each whole 32-byte destination line with PREF 30 rather than
  * reading it in from memory first.
  */
 #include <string.h>
+
+int cspace_src_stride = 2048;
 
 #ifndef CSPACE_PFS	/* tests may define it to scribble over the line */
 #define CSPACE_PFS(d_) __asm__ __volatile__ ("pref 30, 0(%0)" :: "r"(d_) : "memory")
@@ -89,6 +94,7 @@ static inline void bgr555_to_rgb565_words(uint32_t * __restrict__ d,
 	const uint16_t * __restrict__ s, int n, int unaligned)
 {
 	const uint32_t mr = 0x001f001f, mg = 0x03e003e0, mb = 0x7c007c00;
+	const int stride = cspace_src_stride;
 #define CSPACE_ONE(i_) { \
 	uint32_t p_ = cspace_ld32(s + 2 * (i_), unaligned); \
 	d[i_] = ((p_ & mr) << 11) | ((p_ & mg) << 1) | ((p_ & mb) >> 10); \
@@ -98,6 +104,7 @@ static inline void bgr555_to_rgb565_words(uint32_t * __restrict__ d,
 		CSPACE_ONE(0);
 	for (; n >= 8; n -= 8, s += 16, d += 8) {
 		__builtin_prefetch(s + 96);
+		__builtin_prefetch((const char *)s + stride);
 #ifdef CSPACE_MIPS_PREPARE_FOR_STORE
 		CSPACE_PFS(d);
 #endif
@@ -131,8 +138,9 @@ void bgr555_to_rgb565(void * __restrict__ dst_, const void * __restrict__ src_,
 
 /*
  * 512 -> 320 (Hi-Res Downscaling): the generic version's arithmetic is
- * fine, but it waits on memory. Prefetch the source row ahead, and claim
- * the destination's whole 32-byte lines as the loop reaches them.
+ * fine, but it waits on memory. Prefetch the source row ahead, and the
+ * next row (as above), and claim the destination's whole 32-byte lines as
+ * the loop reaches them.
  */
 #define HAVE_bgr555_to_rgb565_512_to_320
 void bgr555_to_rgb565_512_to_320(void * __restrict__ dst_,
@@ -140,6 +148,7 @@ void bgr555_to_rgb565_512_to_320(void * __restrict__ dst_,
 {
 	const uint16_t * __restrict__ src = src_;
 	uint32_t * __restrict__ dst = dst_;
+	const int stride = cspace_src_stride;
 #ifdef CSPACE_MIPS_PREPARE_FOR_STORE
 	/* lines starting at pf (the next 32-byte boundary) and ending by
 	 * pf_end are written in full by this call */
@@ -154,6 +163,7 @@ void bgr555_to_rgb565_512_to_320(void * __restrict__ dst_,
 	// 16 -> 10 to keep dst aligned
 	for (; dpixels >= 10; dpixels -= 10, src += 16, dst += 5) {
 		__builtin_prefetch(src + 64);
+		__builtin_prefetch((const char *)src + stride);
 #ifdef CSPACE_MIPS_PREPARE_FOR_STORE
 		/* 20 bytes an iteration: at most one line starts in them */
 		if (pf < pf_end && pf < (uintptr_t)(dst + 5)) {
