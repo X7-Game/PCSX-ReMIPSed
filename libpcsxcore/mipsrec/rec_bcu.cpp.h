@@ -294,7 +294,7 @@ static void iJumpNormal(uint32_t bpc)
 	if (!use_fastpath_return)
 		emitBlockReturnPC(bpc, BCU_FIRST_INSTRUCTION_ALWAYS_EXECUTED);
 
-	rec_recompile_end_part2(use_fastpath_return);
+	rec_recompile_end_chain_k(bpc, use_fastpath_return, 1);
 
 	end_block = 1;
 }
@@ -328,7 +328,7 @@ static void iJumpAL(uint32_t bpc, uint32_t nbpc)
 	if (!use_fastpath_return)
 		emitBlockReturnPC(bpc, BCU_FIRST_INSTRUCTION_ALWAYS_EXECUTED);
 
-	rec_recompile_end_part2(use_fastpath_return);
+	rec_recompile_end_chain_k(bpc, use_fastpath_return, 2);
 
 	end_block = 1;
 }
@@ -489,7 +489,7 @@ static void emitBxxZ(int andlink, uint32_t bpc, uint32_t nbpc)
 	if (bd_slot_loc == (uintptr_t)recMem)
 		NOP();  // <BD slot>
 
-	rec_recompile_end_part2(use_fastpath_return);
+	rec_recompile_end_chain_k(bpc, use_fastpath_return, 8);
 
 	regPopState();
 
@@ -611,7 +611,7 @@ static void emitBxx(uint32_t bpc)
 	if (bd_slot_loc == (uintptr_t)recMem)
 		NOP();  // <BD slot>
 
-	rec_recompile_end_part2(use_fastpath_return);
+	rec_recompile_end_chain_k(bpc, use_fastpath_return, 4);
 
 	fixup_branch(backpatch);
 	regUnlock(br1);

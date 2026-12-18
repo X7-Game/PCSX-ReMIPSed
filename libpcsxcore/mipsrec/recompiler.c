@@ -52,6 +52,7 @@
 #endif
 
 #include "rec_compat.h"
+#include <dlfcn.h>
 
 /* Emitted code calls C with PCSX4ALL's argument order (address, value);
  *  ReARMed's memory functions take the register struct first. */
@@ -324,6 +325,29 @@ static uint32_t rec_stat_compiled, rec_stat_interpreted, rec_stat_resets;
 static uint32_t rec_stat_jr_ds_fast, rec_stat_jr_ds_step;
 static uint32_t rec_mem_limit = RECMEM_SIZE_MAX;   /* MIPSREC_MEM_LIMIT for tests */
 static uint8_t rec_loop_on = 1;     /* rec_run_loop() between blocks; MIPSREC_LOOP=0: off */
+static uint8_t rec_chain_on = 1;    /* chained block exits; MIPSREC_CHAIN=0: off */
+static uint8_t rec_chain_patch_on = 1;  /* patch them to direct jumps; MIPSREC_CHAIN=1: don't */
+static uint32_t rec_chain_kinds = ~0u;  /* MIPSREC_CHAIN_KINDS: 1 J, 2 JAL, 4 BEQ/BNE, 8 others */
+static uint32_t rec_chain_bbc = ~0u;    /* biosBranchCheck the code was compiled for */
+static uint32_t rec_stat_chain_direct, rec_stat_chain_indirect, rec_stat_chain_patched;
+static uint32_t rec_dump_lo, rec_dump_hi; /* MIPSREC_DUMP=lo,hi: host code of blocks there (debug) */
+static void rec_dump_block(uint32_t bpc, const uint32_t *s, const uint32_t *e)
+{
+	fprintf(stderr, "[dump] block %08x at %08lx words %ld cycle %u\n", bpc,
+		(unsigned long)(uintptr_t)s, (long)(e - s), psxRegs.cycle);
+	for (; s < e; s++) {
+		uint32_t w = *s;
+		fprintf(stderr, "[dw] %08lx %08x", (unsigned long)(uintptr_t)s, w);
+		if ((w >> 26) == 3) {	/* jal: name the veneer's target */
+			const uint32_t *v = (const uint32_t *)(((uintptr_t)s & 0xf0000000) | ((w & 0x03ffffff) << 2));
+			uintptr_t t = ((v[0] & 0xffff) << 16) | (v[1] & 0xffff);
+			Dl_info di;
+			if (dladdr((void *)t, &di) && di.dli_sname)
+				fprintf(stderr, " ; %s", di.dli_sname);
+		}
+		fputc('\n', stderr);
+	}
+}
 static uint32_t rec_trace_every;    /* MIPSREC_TRACE=1: state to stderr once a PS1 second */
 static uint32_t rec_trace_next;
 
@@ -499,6 +523,129 @@ do { \
 #endif
 
 
+/* Block chaining. An exit to a constant PC in RAM jumps straight into the
+ *  target's compiled code, doing what rec_run_loop() does between blocks:
+ *  add the block's cycles to psxRegs.cycle, store pc and cycle, and stop
+ *  chaining when an event is due (cycle - next_interupt >= 0) or the
+ *  target isn't compiled; then it returns to the loop through $ra with no
+ *  cycles left to add. A target that was already compiled when the exit
+ *  was (a loop back to its own start, say) is reached with a direct J,
+ *  after checking the code table still points there; others through the
+ *  table with JR.
+ * The loop's other checks between blocks stay C's, so exits that need
+ *  them don't chain: the HLE BIOS vectors (A0h/B0h/C0h) and the HLE
+ *  softcall return address (all in the first 64KB of RAM), and
+ *  biosBranchCheck (a change of it resets the recompiler, see
+ *  rec_after_block()). Events, frame ends (psxRegs.stop is set by an
+ *  event) and pending resets are seen at the next return to the loop.
+ * Emitted in place of rec_recompile_end_part2(), after $v0 = new PC
+ *  (emitBlockReturnPC()) and $ra = block return (part1). */
+/* Both forms of a chained exit's jump take 6 words, followed by the slow
+ *  path (return to the loop). $t2 holds the code table entry for the target.
+ *  An exit whose target wasn't compiled yet gets the JR form and is noted;
+ *  when the target is compiled (at the end of recRecompile()), each noted
+ *  exit to it is rewritten in the J form, to save the indirect jump. The J
+ *  form checks the table entry still matches, so an exit patched for code
+ *  that was since cleared or compiled again elsewhere just takes the slow
+ *  path (or is patched again). The notes go with the code at recReset(). */
+static inline void clear_insn_cache(void *start, void *end, int flags);
+
+#define CHAIN_SITES_MAX 32768
+#define CHAIN_HASH      4096
+static struct { uint32_t *site; uint32_t pc; int32_t next; } chain_site[CHAIN_SITES_MAX];
+static int32_t chain_head[CHAIN_HASH];
+static uint32_t chain_nsites;
+
+static void rec_chain_reset(void)
+{
+	memset(chain_head, 0xff, sizeof(chain_head));	/* -1: none */
+	chain_nsites = 0;
+}
+
+static void rec_chain_write_jr(uint32_t *w)
+{
+	w[0] = 0x10000000 | (TEMP_2 << 21) | 5;		/* beqz $t2, slow */
+	w[1] = 0;
+	w[2] = 0x00000008 | (TEMP_2 << 21);		/* jr   $t2 */
+	w[3] = 0;
+	w[4] = 0;
+	w[5] = 0;
+}
+
+static void rec_chain_write_j(uint32_t *w, uint32_t code)
+{
+	w[0] = 0x3c000000 | (TEMP_3 << 16) | (code >> 16);	/* lui  $t3, hi */
+	w[1] = 0x34000000 | (TEMP_3 << 21) | (TEMP_3 << 16) | (code & 0xffff);
+	w[2] = 0x14000000 | (TEMP_2 << 21) | (TEMP_3 << 16) | 3; /* bne $t2, $t3, slow */
+	w[3] = 0;
+	w[4] = 0x08000000 | ((code & 0x0fffffff) >> 2);		/* j    code */
+	w[5] = 0;
+}
+
+/* The block for 'pc' was just compiled at 'code': point noted exits at it */
+static void rec_chain_patch(uint32_t pc, uint32_t code)
+{
+	int32_t i;
+
+	for (i = chain_head[(pc >> 2) & (CHAIN_HASH - 1)]; i >= 0; i = chain_site[i].next) {
+		if (chain_site[i].pc != pc)
+			continue;
+		rec_chain_write_j(chain_site[i].site, code);
+		clear_insn_cache(chain_site[i].site, chain_site[i].site + 6, 0);
+		rec_stat_chain_patched++;
+	}
+}
+
+static void rec_recompile_end_chain_k(uint32_t bpc, uint8_t use_fastpath_return, uint32_t kind)
+{
+	const uint32_t cycles = ADJUST_CLOCK((pc - oldpc) / 4);
+	const uint32_t ent = (uint32_t)(REC_RAM_VADDR | (bpc & 0x00ffffff));
+	uint32_t *skip1;
+	uint32_t code;
+
+	if (!rec_chain_on || !(rec_chain_kinds & kind) || !rec_mem_mapped || block_ret_addr || use_fastpath_return ||
+	    (bpc & 3) || (bpc & 0x0f800000) || (bpc & 0x1fffff) < 0x10000 ||
+	    bpc == psxRegs.biosBranchCheck) {
+		rec_recompile_end_part2(use_fastpath_return);
+		return;
+	}
+	code = PC_REC32(bpc);
+
+	LUI(TEMP_2, (ent + 0x8000) >> 16);
+	LW(TEMP_0, PERM_REG_1, off(cycle));
+	LW(TEMP_1, PERM_REG_1, off(next_interupt));
+	LW(TEMP_2, TEMP_2, ent & 0xffff);		// code table entry
+	if (cycles <= 0x7fff) {
+		ADDIU(TEMP_0, TEMP_0, cycles);
+	} else {
+		LI32(TEMP_3, cycles);
+		ADDU(TEMP_0, TEMP_0, TEMP_3);
+	}
+	SW(TEMP_0, PERM_REG_1, off(cycle));
+	SUBU(TEMP_1, TEMP_0, TEMP_1);
+	skip1 = recMem;
+	BGEZ(TEMP_1, 0);				// an event is due
+	SW(MIPSREG_V0, PERM_REG_1, off(pc));		// <BD>
+	if (code) {
+		rec_chain_write_j(recMem, code);	// skips to slow when the
+		rec_stat_chain_direct++;		//  entry has changed since
+	} else {
+		rec_chain_write_jr(recMem);		// skips to slow when not
+		rec_stat_chain_indirect++;		//  compiled
+		if (rec_chain_patch_on && chain_nsites < CHAIN_SITES_MAX) {
+			const uint32_t h = (bpc >> 2) & (CHAIN_HASH - 1);
+			chain_site[chain_nsites].site = recMem;
+			chain_site[chain_nsites].pc = bpc;
+			chain_site[chain_nsites].next = chain_head[h];
+			chain_head[h] = (int32_t)chain_nsites++;
+		}
+	}
+	recMem += 6;
+	fixup_branch(skip1);
+	JR(MIPSREG_RA);
+	LI16(MIPSREG_V1, 0);				// <BD> cycles already added
+}
+
 #include "opcodes.h"
 
 #ifndef HAVE_MIPS32R2_CACHE_OPS
@@ -636,6 +783,12 @@ static void recRecompile()
 
 	DISASM_HOST();
 	clear_insn_cache(recMemStart, recMem, 0);
+
+	if (unlikely(rec_dump_hi) && oldpc >= rec_dump_lo && oldpc < rec_dump_hi)
+		rec_dump_block(oldpc, recMemStart, recMem);
+
+	if (rec_chain_patch_on)
+		rec_chain_patch(oldpc, (uint32_t)(uintptr_t)recMemStart);
 }
 
 
@@ -705,6 +858,15 @@ static int recInit()
 			rec_mem_limit = (uint32_t)atoi(e) * 1024;
 		e = getenv("MIPSREC_LOOP");
 		rec_loop_on = !(e && e[0] == '0');
+		e = getenv("MIPSREC_CHAIN");
+		rec_chain_on = rec_loop_on && !(e && e[0] == '0');
+		rec_chain_patch_on = rec_chain_on && !(e && e[0] == '1');
+		e = getenv("MIPSREC_CHAIN_KINDS");
+		if (e)
+			rec_chain_kinds = strtoul(e, NULL, 0);
+		e = getenv("MIPSREC_DUMP");
+		if (e && sscanf(e, "%x,%x", &rec_dump_lo, &rec_dump_hi) != 2)
+			rec_dump_hi = 0;
 		e = getenv("MIPSREC_TRACE");
 		rec_trace_every = (e && e[0] == '1') ? 33868800 : 0;
 	}
@@ -885,6 +1047,12 @@ static inline void rec_after_block(psxRegisters *regs)
 		psxBiosJumpTest(regs);
 	if (unlikely(regs->pc == regs->biosBranchCheck))
 		psxBiosCheckBranch();
+	if (unlikely(regs->biosBranchCheck != rec_chain_bbc)) {
+		/* chained exits were compiled for the old value */
+		rec_chain_bbc = regs->biosBranchCheck;
+		if (rec_chain_on)
+			rec_reset_pending = 1;
+	}
 	if (unlikely(rec_reset_pending) && rec_depth == 1)
 		recReset();
 }
@@ -901,8 +1069,9 @@ static void recExecute(psxRegisters *regs)
 
 	rec_depth++;
 	for (;;) {
-		if ((int32_t)(regs->cycle - regs->next_interupt) >= 0)
+		if ((int32_t)(regs->cycle - regs->next_interupt) >= 0) {
 			gen_interupt(&regs->CP0);
+		}
 		if (regs->stop)
 			break;
 		if (unlikely(rec_trace_every) && (int32_t)(regs->cycle - rec_trace_next) >= 0) {
@@ -915,6 +1084,10 @@ static void recExecute(psxRegisters *regs)
 				regs->next_interupt - regs->cycle, rec_stat_compiled,
 				rec_stat_interpreted, rec_stat_resets, rec_stat_jr_ds_fast,
 				rec_stat_jr_ds_step);
+			if (rec_chain_on)
+				fprintf(stderr, "[mipsrec] chain exits direct=%u indirect=%u patched=%u\n",
+					rec_stat_chain_direct, rec_stat_chain_indirect,
+					rec_stat_chain_patched);
 #ifdef REC_LOOP_STATS
 			fprintf(stderr, "[mipsrec] loop blocks=%u self=%u\n",
 				rec_loop_stats[0], rec_loop_stats[1]);
@@ -1164,6 +1337,7 @@ static void recReset()
 
 	recMem = (uint32_t*)recMemBase;
 	rec_reset_pending = 0;
+	rec_chain_reset();
 
 	regReset();
 
