@@ -309,7 +309,7 @@ static inline uint8_t IsFuzzyScratchpadAddr(const uint32_t reg)  { return iRegs[
 #define RECMEM_SIZE_NESTED  (RECMEM_SIZE - RECMEM_VENEER_BYTES - (128*1024))
 static uint8_t recMemBase[RECMEM_SIZE] __attribute__((aligned(4096)));
 static uint32_t rec_stat_compiled, rec_stat_interpreted, rec_stat_resets;
-static uint32_t rec_stat_jr_ds_fast;
+static uint32_t rec_stat_jr_ds_fast, rec_stat_jr_ds_step;
 static uint32_t rec_mem_limit = RECMEM_SIZE_MAX;   /* MIPSREC_MEM_LIMIT for tests */
 static uint8_t rec_loop_on = 1;     /* rec_run_loop() between blocks; MIPSREC_LOOP=0: off */
 static uint32_t rec_trace_every;    /* MIPSREC_TRACE=1: state to stderr once a PS1 second */
@@ -885,12 +885,13 @@ static void recExecute(psxRegisters *regs)
 		if (unlikely(rec_trace_every) && (int32_t)(regs->cycle - rec_trace_next) >= 0) {
 			rec_trace_next = regs->cycle + rec_trace_every;
 			fprintf(stderr, "[mipsrec] cyc=%u pc=%08x ra=%08x sp=%08x SR=%08x Cause=%08x "
-				"EPC=%08x istat=%04x imask=%04x next=%u comp=%u interp=%u resets=%u jrds=%u\n",
+				"EPC=%08x istat=%04x imask=%04x next=%u comp=%u interp=%u resets=%u jrds=%u/%u\n",
 				regs->cycle, regs->pc, regs->GPR.n.ra, regs->GPR.n.sp,
 				regs->CP0.n.SR, regs->CP0.n.Cause, regs->CP0.n.EPC,
 				psxHu32(0x1070) & 0xffff, psxHu32(0x1074) & 0xffff,
 				regs->next_interupt - regs->cycle, rec_stat_compiled,
-				rec_stat_interpreted, rec_stat_resets, rec_stat_jr_ds_fast);
+				rec_stat_interpreted, rec_stat_resets, rec_stat_jr_ds_fast,
+				rec_stat_jr_ds_step);
 		}
 		if (!loop || !rec_run_loop(regs))
 			rec_exec_one(regs);
@@ -958,10 +959,12 @@ static int rec_insn_uses_gpr(uint32_t code, uint32_t r)
 
 /* Called from emitted code for a JR whose delay slot holds a load: 'pc' is
  *  the delay slot, 'target' the jump target (read before the delay slot
- *  ran). The loaded value arrives one instruction late, which only matters
- *  when the instruction at the target uses that register. When it doesn't
- *  (a function epilogue's 'jr ra; lw s0,..(sp)', mostly), do the load here;
- *  otherwise, and for anything unusual, interpret. Returns the new PC. */
+ *  ran). Do the load here. Its value arrives one instruction late, which
+ *  only matters when the instruction at the target uses that register:
+ *  when it doesn't (a function epilogue's 'jr ra; lw s0,..(sp)', mostly),
+ *  write it straight away; when it does, give it to the interpreter as a
+ *  pending load and have it step through the target until it lands.
+ *  Anything unusual goes to the interpreter whole. Returns the new PC. */
 uint32_t rec_jr_ds_load(uint32_t pc, uint32_t target)
 {
 	const uint32_t code = OPCODE_AT(pc);
@@ -973,8 +976,7 @@ uint32_t rec_jr_ds_load(uint32_t pc, uint32_t target)
 	/* LB LH LW LBU LHU only (LWL/LWR merge with the old value) */
 	if (op < 0x20 || op > 0x25 || op == 0x22)
 		goto interp;
-	if ((target & 3) || !rec_pc_ok(target) ||
-	    rec_insn_uses_gpr(OPCODE_AT(target), rt))
+	if ((target & 3) || !rec_pc_ok(target))
 		goto interp;
 	/* data breakpoints armed: the interpreter checks them */
 	if ((psxRegs.CP0.n.DCIC & 0x06800000) == 0x06800000)
@@ -997,6 +999,17 @@ uint32_t rec_jr_ds_load(uint32_t pc, uint32_t target)
 			goto interp;
 		val = rec_mem_read32(addr);
 		break;
+	}
+	if (rec_insn_uses_gpr(OPCODE_AT(target), rt)) {
+		/* the interpreter's view of SR etc. first (it clears its
+		 * load-delay state), then the load as doLoad() leaves it */
+		psxInt.Notify(R3000ACPU_NOTIFY_AFTER_LOAD, NULL);
+		psxRegs.dloadReg[psxRegs.dloadSel ^ 1] = rt;
+		psxRegs.dloadVal[psxRegs.dloadSel ^ 1] = val;
+		psxRegs.pc = target;
+		execI(&psxRegs);	/* steps until no load is pending */
+		rec_stat_jr_ds_step++;
+		return psxRegs.pc;
 	}
 	if (rt)
 		psxRegs.GPR.r[rt] = val;
