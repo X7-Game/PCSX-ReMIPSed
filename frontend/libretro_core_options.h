@@ -207,7 +207,11 @@ struct retro_core_option_v2_definition option_defs_us[] = {
 #endif
          { NULL, NULL},
       },
+#ifdef CD_READAHEAD_DEFAULT
+      CD_READAHEAD_DEFAULT,
+#else
       "12",
+#endif
    },
 #undef V
 #endif

@@ -123,6 +123,11 @@ endif
 ifeq "$(USE_ASYNC_CDROM)" "1"
 $(OBJDIR)/libpcsxcore/cdrom-async.o: CFLAGS += -DUSE_ASYNC_CDROM
 $(OBJDIR)/frontend/libretro.o: CFLAGS += -DUSE_ASYNC_CDROM
+ifneq "$(CD_READAHEAD_DEFAULT)" ""
+# e.g. 0 on a single-core host, where the read-ahead thread only competes
+#  with the emulator for the CPU
+$(OBJDIR)/frontend/libretro.o: CFLAGS += -DCD_READAHEAD_DEFAULT='"$(CD_READAHEAD_DEFAULT)"'
+endif
 $(OBJDIR)/frontend/menu.o: CFLAGS += -DUSE_ASYNC_CDROM
 USE_RTHREADS := 1
 endif
