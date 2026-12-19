@@ -81,22 +81,25 @@ cache lines, so leave it off on CPUs with longer lines.
         DYNAREC=mipsrec BUILTIN_GPU=unai GPU_UNAI_MIPS74K=1 \
         CD_READAHEAD_DEFAULT=0 CC=<cross gcc> CXX=<cross g++>
 
-## Core options X7 uses
+## Default core options
 
-These match X7's PCSX4ALL settings:
+A `DYNAREC=mipsrec` build starts with PCSX4ALL's settings on slow MIPS
+handhelds instead of PCSX-ReARMed's, so it needs no options file:
 
-| Option | Value |
-|---|---|
-| `pcsx_rearmed_dithering` | `disabled` |
-| `pcsx_rearmed_spu_reverb` | `disabled` |
-| `pcsx_rearmed_spu_interpolation` | `off` |
-| `pcsx_rearmed_gpu_unai_fast_lighting` | `enabled` |
-| `pcsx_rearmed_scale_hires` | `enabled` (480-line games drawn at 320x240) |
-| `pcsx_rearmed_psxclock` | `50` |
-| `pcsx_rearmed_cd_readahead` | `0` |
+| Option | Default | PCSX-ReARMed's |
+|---|---|---|
+| `pcsx_rearmed_dithering` | `disabled` | `enabled` |
+| `pcsx_rearmed_spu_reverb` | `disabled` | `enabled` |
+| `pcsx_rearmed_spu_interpolation` | `off` | `simple` |
+| `pcsx_rearmed_gpu_unai_fast_lighting` | `enabled` | `disabled` |
+| `pcsx_rearmed_scale_hires` | `enabled` (480-line games drawn at 320x240) | `disabled` |
+| `pcsx_rearmed_psxclock` | `auto`, which is 50 here | `auto`, which is 57 |
 
-A fixed `psxclock` turns off ReARMed's per-game clock overrides, so check
-games that rely on them.
+Auto is PCSX4ALL's clock (cycle multiplier 2.0) instead of ReARMed's 1.75.
+The per-game clock fixes in `libpcsxcore/database.c` still apply on Auto;
+a fixed value turns them off. X7 also builds with `CD_READAHEAD_DEFAULT=0`
+(`pcsx_rearmed_cd_readahead` = `0`): on a single-core CPU the read-ahead
+thread only takes time from the emulator.
 
 ## Debug switches (environment variables)
 

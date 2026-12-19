@@ -103,7 +103,14 @@ typedef uint8_t boolean;
 
 // lots of timing depends on this and makes or breaks compatibility,
 // don't change unless you're going to retest hundreds of games
+#ifdef MIPSREC
+// PCSX-ReMIPSed: PCSX4ALL's clock (cycle multiplier 2.0), the one its MIPS
+// recompiler has run games with on slow MIPS handhelds. The per-game
+// overrides in database.c still apply while the clock is on Auto.
+#define CYCLE_MULT_DEFAULT 200
+#else
 #define CYCLE_MULT_DEFAULT 175
+#endif
 
 #define PSX_REGION_COUNT 3
 

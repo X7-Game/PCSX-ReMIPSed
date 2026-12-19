@@ -345,7 +345,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "force",    "Force" },
          { NULL, NULL },
       },
-#if defined(_3DS)
+#if defined(_3DS) || defined(MIPSREC)
       "disabled",
 #else
       "enabled",
@@ -523,7 +523,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "enabled",  NULL },
          { NULL, NULL},
       },
-#ifdef _MIYOO
+#if defined(_MIYOO) || defined(MIPSREC)
       "enabled",
 #else
       "disabled",
@@ -877,7 +877,11 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "enabled",  NULL },
          { NULL, NULL},
       },
+#ifdef MIPSREC
+      "enabled",
+#else
       "disabled",
+#endif
    },
 #endif /* GPU_UNAI */
    {
@@ -892,7 +896,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "enabled",  NULL },
          { NULL, NULL },
       },
-#ifdef HAVE_PRE_ARMV7
+#if defined(HAVE_PRE_ARMV7) || defined(MIPSREC)
       "disabled",
 #else
       "enabled",
@@ -912,7 +916,7 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "off",      "disabled" },
          { NULL, NULL },
       },
-#ifdef HAVE_PRE_ARMV7
+#if defined(HAVE_PRE_ARMV7) || defined(MIPSREC)
       "off",
 #else
       "simple",
