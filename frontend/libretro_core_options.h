@@ -440,7 +440,11 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "10", NULL },
          { NULL, NULL },
       },
+#ifdef MIPSREC
+      "1"
+#else
       "3"
+#endif
    },
    {
       "pcsx_rearmed_display_fps_v2",

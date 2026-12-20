@@ -94,6 +94,7 @@ handhelds instead of PCSX-ReARMed's, so it needs no options file:
 | `pcsx_rearmed_gpu_unai_fast_lighting` | `enabled` | `disabled` |
 | `pcsx_rearmed_scale_hires` | `enabled` (480-line games drawn at 320x240) | `disabled` |
 | `pcsx_rearmed_frameskip_type` | `auto` (a frame is skipped only when the sound buffer runs low: a game below full speed keeps its sound) | `disabled` |
+| `pcsx_rearmed_frameskip_interval` | `1` (at most one frame skipped in a row: 128 ms of sound latency instead of 192, shorter freezes; Bloody Roar II's fights still run at full speed) | `3` |
 | `pcsx_rearmed_psxclock` | `auto`, which is 50 here | `auto`, which is 57 |
 
 Auto is PCSX4ALL's clock (cycle multiplier 2.0) instead of ReARMed's 1.75.
