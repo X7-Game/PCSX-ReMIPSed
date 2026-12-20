@@ -382,7 +382,11 @@ struct retro_core_option_v2_definition option_defs_us[] = {
          { "fixed_interval", "Fixed Interval" },
          { NULL, NULL },
       },
+#ifdef MIPSREC
+      "auto"
+#else
       "disabled"
+#endif
    },
    {
       "pcsx_rearmed_frameskip_threshold",
