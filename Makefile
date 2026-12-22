@@ -342,6 +342,8 @@ ifeq "$(GPU_UNAI_MIPS74K)" "1"
 $(OBJDIR)/plugins/gpu_unai/gpulib_if.o: CFLAGS += -mdspr2 \
 	-DGPU_UNAI_TEX_PREFETCH=4 -DGPU_UNAI_FILL_PREPARE_FOR_STORE
 $(OBJDIR)/frontend/cspace.o: CFLAGS += -DCSPACE_MIPS_PREPARE_FOR_STORE
+# the GTE's sums in the DSP accumulators (gte.c, GTE_DSP)
+$(OBJDIR)/libpcsxcore/gte.o: CFLAGS += -mdspr2
 endif
 $(OBJDIR)/frontend/menu.o $(OBJDIR)/frontend/plugin_lib.o: CFLAGS += -DBUILTIN_GPU_UNAI
 ifneq ($(DEBUG), 1)

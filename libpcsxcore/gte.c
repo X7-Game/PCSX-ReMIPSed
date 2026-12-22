@@ -290,11 +290,27 @@ static inline s64 mac123sub_s12(u32 id, u32 *flags, s32 in12, s32 subtrahend, in
 #define GTE_DOT3_FASTPATH 1
 #endif
 
+/* With the MIPS DSP ASE (build gte.o with -mdsp or -mdspr2) the sums stay
+ *  in an accumulator and EXTR.W takes the shifted word out of it, where
+ *  plain C puts HI and LO together with shifts and tests 64-bit values. */
+#if GTE_DOT3_FASTPATH && defined(__mips_dsp) && !defined(GTE_NO_DSP)
+#define GTE_DSP 1
+typedef long long gte_a64;
+#endif
+
 static inline s64 mac123dot3(u32 id, u32 *flags, s32 cv, s32 m0, s32 v0,
 	s32 m1, s32 v1, s32 m2, s32 v2, int shift)
 {
 #if GTE_DOT3_FASTPATH
 	if (likely(cv > -0x7ff40000 && cv < 0x7ff40000)) {
+#if GTE_DSP
+		/* with the 12-bit shift: cv + (sum >> 12). The shifted sum is
+		 *  below 3 * 2^18 in size, so with cv in this range the result
+		 *  fits 32 bits, and it is what the 64-bit form gives */
+		if (__builtin_constant_p(shift) && shift == 12)
+			return cv + __builtin_mips_extr_w(__builtin_mips_madd(__builtin_mips_madd(
+				__builtin_mips_mult(m0, v0), m1, v1), m2, v2), 12);
+#endif
 		s64 a = ((s64)cv << 12) + (s64)m0 * v0 + (s64)m1 * v1 + (s64)m2 * v2;
 		return a >> shift;
 	}
@@ -556,6 +572,59 @@ static inline u32 DIVIDE(u16 n, u16 d) {
 #include "gte_divider.h"
 #endif
 
+#if GTE_DSP
+/* gte_divider.c's DIVIDE() here, so that RTPS and RTPT do not call out for
+ *  each vertex */
+static inline u32 divide_inl(u16 numerator, u16 denominator)
+{
+	int shift = __builtin_clz(denominator) - 16;
+	int nd = denominator << shift;
+	int seed = gte_divider_tab[((nd ^ 0x8000) + 0x40) >> 7] + 0x101;
+	int err = ((0x80 - seed * nd) >> 8) & 0x1ffff;
+	u32 reciprocal = (seed * err + 0x80) >> 8;
+
+	return ((u64)reciprocal * (numerator << shift) + 0x8000) >> 16;
+}
+#define DIVIDE divide_inl
+
+/* limG(mac0flags(of + ir * q) >> 16): ir has 16 bits and q 17, so the sum
+ *  has at most 35 and the shifted value fits 32. The sum left 32 bits
+ *  (what mac0flags() tests) exactly when that is outside -0x8000..0x7fff. */
+static inline s32 rtp_sxy(u32 *flags, s32 of, s32 ir, s32 q, u32 limflag)
+{
+	s32 x = __builtin_mips_extr_w(__builtin_mips_madd((gte_a64)of, ir, q), 16);
+
+	if (unlikely((u32)(x + 0x400) > 0x7ff)) {
+		if (x > 0x7fff)
+			*flags |= 1u << 16;
+		else if (x < -0x8000)
+			*flags |= 1u << 15;
+		*flags |= limflag;
+		x = x < 0 ? -0x400 : 0x3ff;
+	}
+	return x;
+}
+
+/* MAC0 = dqb + dqa * q and IR0 = limH(MAC0 >> 12), with mac0flags(): the
+ *  shifted value fits 32 bits, and the sum left 32 bits exactly when that
+ *  is outside -0x80000..0x7ffff */
+static inline s32 rtp_dq(u32 *flags, s32 dqb, s32 dqa, s32 q, s32 *mac0)
+{
+	s32 i0 = __builtin_mips_extr_w(__builtin_mips_madd((gte_a64)dqb, dqa, q), 12);
+
+	*mac0 = (s32)((u32)dqb + (u32)dqa * (u32)q);
+	if (unlikely((u32)i0 > 0x1000)) {
+		if (i0 > 0x7ffff)
+			*flags |= 1u << 16;
+		else if (i0 < -0x80000)
+			*flags |= 1u << 15;
+		*flags |= 1u << 12;
+		i0 = i0 < 0 ? 0 : 0x1000;
+	}
+	return i0;
+}
+#endif
+
 static inline s32 divide(u32 *flags, u16 h, u16 sz3)
 {
 	if (likely(h < sz3 * 2u)) {
@@ -615,11 +684,22 @@ static inline force_inline void gteRTPS(psxCP2Regs *regs, int shift, int lm)
 	gteSXY0 = gteSXY1;
 	gteSXY1 = gteSXY2;
 
+#if GTE_DSP
+	gteSX2 = rtp_sxy(&flags, gteOFX, gteIR1, quotient, 1u << 14);
+	gteSY2 = rtp_sxy(&flags, gteOFY, gteIR2, quotient, 1u << 13);
+	{
+		s32 m0;
+		gteIR0 = rtp_dq(&flags, gteDQB, gteDQA, quotient, &m0);
+		gteMAC0 = m0;
+	}
+	(void)mac0;
+#else
 	gteSX2 = limG1(&flags, mac0flags(&flags, gteOFX + (s64)gteIR1 * quotient) >> 16);
 	gteSY2 = limG2(&flags, mac0flags(&flags, gteOFY + (s64)gteIR2 * quotient) >> 16);
 
 	gteMAC0 = mac0 = mac0flags(&flags, gteDQB + (s64)gteDQA * quotient);
 	gteIR0 = limH(&flags, mac0 >> 12);
+#endif
 	gteFLAG = getFinalFlag(flags);
 }
 
@@ -651,8 +731,13 @@ static inline force_inline void gteRTPT(psxCP2Regs *regs, int shift, int lm)
 		sz3 = limD(&flags, sz3);
 		quotient = divide(&flags, h, sz3);
 		fSZ(v) = sz3;
+#if GTE_DSP
+		fSX(v) = rtp_sxy(&flags, gteOFX, ir1, quotient, 1u << 14);
+		fSY(v) = rtp_sxy(&flags, gteOFY, ir2, quotient, 1u << 13);
+#else
 		fSX(v) = limG1(&flags, mac0flags(&flags, gteOFX + (s64)ir1 * quotient) >> 16);
 		fSY(v) = limG2(&flags, mac0flags(&flags, gteOFY + (s64)ir2 * quotient) >> 16);
+#endif
 	}
 
 	gteMAC1 = mac1;
@@ -661,8 +746,17 @@ static inline force_inline void gteRTPT(psxCP2Regs *regs, int shift, int lm)
 	gteIR1 = ir1;
 	gteIR2 = ir2;
 	gteIR3 = LIM(&flags, mac3, 0x7fff, -0x8000 * !lm, 0);
+#if GTE_DSP
+	{
+		s32 m0;
+		gteIR0 = rtp_dq(&flags, gteDQB, gteDQA, quotient, &m0);
+		gteMAC0 = m0;
+	}
+	(void)mac0;
+#else
 	gteMAC0 = mac0 = mac0flags(&flags, gteDQB + (s64)gteDQA * quotient);
 	gteIR0 = limH(&flags, mac0 >> 12);
+#endif
 	gteFLAG = getFinalFlag(flags);
 }
 
