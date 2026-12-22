@@ -401,6 +401,21 @@ const PT gpuTileDrivers[32] = {
 typedef void (*PS)(le16_t *pPixel, u32 count, const u8 *pTxt,
 	const gpu_unai_inner_t &inn);
 
+// CLUT entry of a 4-bit texel, ci2 = texel * 2. With the MIPS DSP ASE, lhx
+// takes base + index without an add; it sign-extends, so the value is zero
+// only if the entry is, and a 16-bit store keeps the low half.
+static inline u32 gpuClut4(const le16_t *cba, u32 ci2)
+{
+#if defined(__mips_dsp) && (__mips_isa_rev >= 2) && defined(__MIPSEL__)
+	u32 c;
+	__asm__ ("lhx %0, %1(%2)" : "=r" (c)
+	         : "r" (ci2), "r" (cba), "m" (*(const le16_t (*)[16])cba));
+	return c;
+#else
+	return le16_to_u16(*(const le16_t *)((const u8 *)cba + ci2));
+#endif
+}
+
 template<int CF>
 static noinline void gpuSpriteDriverFn(le16_t *pPixel, u32 count, const u8 *pTxt_base,
 	const gpu_unai_inner_t &inn)
@@ -422,6 +437,48 @@ static noinline void gpuSpriteDriverFn(le16_t *pPixel, u32 count, const u8 *pTxt
 		// Texture is accessed byte-wise, so adjust to 16bpp
 		u0_ <<= 1;
 		u0_mask <<= 1;
+	}
+
+	// Plain 4-bit sprites (no lighting, blending or mask test), most of a
+	// 2D game's frame: both texels of a byte from one load, two pixels a
+	// step (the loop below loads the byte again for each of its two pixels
+	// and picks the nibble with a variable shift). Texture window masks
+	// keep bit 0 (TextureMask[] in gpulib_if.cpp), so a byte's two texels
+	// are always next to each other. Each texel byte is read once for both
+	// pixels, as a texture cache would, so only a sprite drawn over its own
+	// texture could read differently than the loop below.
+	if (CF_TEXTMODE==1 && !CF_LIGHT && !CF_BLEND && !CF_MASKCHECK) {
+		const u32 msb = CF_MASKSET ? 0x8000 : 0;
+
+		for (; y0 < y1; ++y0, pPixel += FRAME_WIDTH, ++v0)
+		{
+			if (y0 & li) continue;
+			const u8 *pTxt = pTxt_base + ((v0 & v0_mask) * 2048);
+			le16_t *pDst = pPixel;
+			u32 u0 = u0_, n = count, c;
+
+			if (u0 & 1) {  // starts on a high texel
+				c = gpuClut4(CBA_, (pTxt[(u0 & u0_mask) >> 1] >> 3) & 0x1e);
+				if (c) *pDst = u16_to_le16(c | msb);
+				if (!--n) continue;
+				pDst++; u0++;
+			}
+			const u32 u_end = u0 + (n & ~1u);
+#pragma GCC unroll 2
+			while (u0 != u_end) {
+				const u32 rgb = pTxt[(u0 & u0_mask) >> 1];
+				const u32 c0 = gpuClut4(CBA_, (rgb << 1) & 0x1e);
+				const u32 c1 = gpuClut4(CBA_, (rgb >> 3) & 0x1e);
+				if (c0) pDst[0] = u16_to_le16(c0 | msb);
+				if (c1) pDst[1] = u16_to_le16(c1 | msb);
+				pDst += 2; u0 += 2;
+			}
+			if (n & 1) {  // ends on a low texel
+				c = gpuClut4(CBA_, (pTxt[(u0 & u0_mask) >> 1] << 1) & 0x1e);
+				if (c) *pDst = u16_to_le16(c | msb);
+			}
+		}
+		return;
 	}
 
 	for (; y0 < y1; ++y0, pPixel += FRAME_WIDTH, ++v0)
